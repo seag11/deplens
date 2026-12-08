@@ -49,17 +49,6 @@ describe("analyze", () => {
     assert.equal(report.findings[0]?.evidence["source"], "other-host");
   });
 
-  it("checks names against the popular packages it is given", async () => {
-    const text = lockfileText({ "node_modules/widgetkit": registryEntry("widgetkit", "1.0.0") });
-    assert.deepEqual((await analyze({ lockfile: text })).findings, []);
-
-    const { findings } = await analyze({ lockfile: text, popularPackages: ["widget-kit"] });
-    assert.deepEqual(
-      findings.map((f) => `${f.ruleId} ${f.package.name}`),
-      ["DL003 widgetkit"],
-    );
-  });
-
   it("moves accepted findings to the ignored list", async () => {
     const text = lockfileText({
       "node_modules/a": registryEntry("a", "1.0.0", { hasInstallScript: true }),
@@ -173,33 +162,46 @@ describe("analyze", () => {
   });
 
   describe("offline", () => {
-    it("warns which registry rules were skipped", async () => {
-      const report = await analyze({ lockfile: lockfileText({}) });
-      assert.deepEqual(report.warnings, [
-        "Offline: skipped DL004 recent-release, DL005 new-publisher, DL006 provenance-dropped.",
-      ]);
+    const needsRegistry: Rule = {
+      id: "TEST",
+      name: "needs-registry",
+      needsRegistry: true,
+      why: "",
+      fix: "",
+      check: () => undefined,
+    };
+
+    it("warns which rules that need the registry were skipped", async () => {
+      const report = await analyze({ lockfile: lockfileText({}), rules: [needsRegistry] });
+      assert.deepEqual(report.warnings, ["Offline: skipped TEST needs-registry."]);
     });
 
     it("doesn't warn when none of the rules need the registry", async () => {
-      const report = await analyze({ lockfile: lockfileText({}), rules: [] });
+      // DL001 and DL002 both work offline; DL001 just can't escalate.
+      const report = await analyze({ lockfile: lockfileText({}) });
       assert.deepEqual(report.warnings, []);
     });
   });
 
   describe("online", () => {
     const text = lockfileText({
-      "node_modules/fresh-lib": registryEntry("fresh-lib", "2.0.0"),
+      "node_modules/fresh-lib": registryEntry("fresh-lib", "2.0.0", { hasInstallScript: true }),
       "node_modules/git-lib": { version: "1.0.0", resolved: "github:user/git-lib#abc" },
       "node_modules/fresh-lib/node_modules/inner": { version: "1.0.0", inBundle: true },
     });
-    const freshLib = packumentOf("fresh-lib", [version("1.0.0"), version("2.0.0", { publishedAt: hoursAgo(5) })]);
+    const postinstall = { installScripts: { postinstall: "node setup.js" } };
+    const freshLib = packumentOf("fresh-lib", [
+      version("1.0.0", postinstall),
+      version("2.0.0", { ...postinstall, publishedAt: hoursAgo(5) }),
+    ]);
 
     it("passes each package's metadata to the rules", async () => {
       const { client } = fakeRegistry([freshLib]);
       const { findings, warnings } = await analyze({ lockfile: text, registry: client, now: NOW });
+      // The metadata lets DL001 show the script and see that the version is fresh.
       assert.deepEqual(
-        findings.filter((f) => f.ruleId === "DL004").map((f) => `${f.package.name} ${f.message}`),
-        ["fresh-lib Published 5 hours ago (2026-06-01T07:00:00.000Z)"],
+        findings.filter((f) => f.ruleId === "DL001").map((f) => `${f.severity} ${f.package.name} ${f.message}`),
+        ['high fresh-lib Runs postinstall "node setup.js"; this version was published 5 hours ago'],
       );
       assert.deepEqual(warnings, []);
     });

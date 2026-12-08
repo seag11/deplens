@@ -53,11 +53,6 @@ export interface AnalyzeInput {
   /** The time to judge release ages against. Defaults to now. */
   readonly now?: Date;
   /**
-   * Popular package names, most popular first, for the typosquat check.
-   * Defaults to none, which turns the check off.
-   */
-  readonly popularPackages?: readonly string[];
-  /**
    * Findings to accept, usually from `.deplens.json`. Accepted findings are
    * moved to the report's `ignored` list instead of being dropped.
    */
@@ -108,7 +103,6 @@ export async function analyze(input: AnalyzeInput): Promise<Report> {
   const shared = {
     now: input.now ?? new Date(),
     registryHosts,
-    popularPackages: new Set(input.popularPackages ?? []),
   };
 
   const findings: Finding[] = [];

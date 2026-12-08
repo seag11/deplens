@@ -14,7 +14,7 @@
  *
  * Much of a report comes from outside deplens: package names and versions
  * from the lockfile (which a pull request can change), script commands and
- * publisher names from the registry (which anyone can publish to), and ignore
+ * other registry data (which anyone can publish to), and ignore
  * reasons from .deplens.json. Two protections apply to all of it:
  *
  *   - escaping: every such value goes through escapeMarkdown(), so it renders

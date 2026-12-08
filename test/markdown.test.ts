@@ -89,11 +89,11 @@ describe("formatMarkdown", () => {
       report({
         findings: [],
         ignored: [{ ...scriptFinding, ignoreReason: "Reviewed the script" }],
-        warnings: ["Offline: skipped DL004 recent-release."],
+        warnings: ["Couldn't get registry metadata for 1 package (some-lib); registry checks were skipped for them."],
       }),
     );
     assert.match(markdown, /\*\*Accepted findings\*\* \(not counted\)\n\n- DL001 some\\-lib\\@1\\\.4\\\.2: Reviewed the script/);
-    assert.match(markdown, /\*\*Notes\*\*\n\n- Offline\\: skipped DL004 recent\\-release\\\./);
+    assert.match(markdown, /\*\*Notes\*\*\n\n- Couldn\\'t get registry metadata for 1 package \\\(some\\-lib\\\)/);
     assert.doesNotMatch(markdown, /\| Severity \|/);
   });
 

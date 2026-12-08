@@ -16,10 +16,8 @@ describe("parsePackument", () => {
     assert.deepEqual(findVersion(packument, "0.28.2"), {
       version: "0.28.2",
       publishedAt: new Date("2026-08-08T20:00:55.454Z"),
-      publisher: { name: "GitHub Actions", trusted: true },
       installScripts: { postinstall: "node install.js" },
       buildsNativeAddon: false,
-      hasProvenance: true,
     });
   });
 
@@ -57,8 +55,6 @@ describe("parsePackument", () => {
       versions: {
         "1.0.0": {
           scripts: { postinstall: 42 },
-          _npmUser: { name: ["not", "a", "string"] },
-          dist: { attestations: "yes" },
           gypfile: "true",
         },
         broken: "not an object",
@@ -69,10 +65,8 @@ describe("parsePackument", () => {
       {
         version: "1.0.0",
         publishedAt: undefined,
-        publisher: undefined,
         installScripts: {},
         buildsNativeAddon: false,
-        hasProvenance: false,
       },
     ]);
   });

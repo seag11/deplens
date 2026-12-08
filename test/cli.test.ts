@@ -90,20 +90,25 @@ describe("deplens scan", () => {
     });
   });
 
-  it("checks registry metadata: a fresh version fails --fail-on medium", async () => {
+  it("uses registry metadata: an install script on a fresh version fails the default threshold", async () => {
     const fresh = fakeRegistry([
-      packumentOf("some-lib", [version("1.0.0"), version("2.0.0", { publishedAt: hoursAgo(2) })]),
+      packumentOf("native-addon", [
+        version("3.0.0", { publishedAt: daysAgo(90), installScripts: postinstall }),
+        version("3.1.0", { publishedAt: hoursAgo(2), installScripts: postinstall }),
+      ]),
     ]).client;
-    const { code, stdout } = await run(["scan", CLEAN, "--fail-on", "medium"], fresh);
-    assert.match(stdout, /DL004 recent-release/);
-    assert.match(stdout, /Published 2 hours ago/);
+    const { code, stdout } = await run(["scan", SCRIPT_ONLY], fresh);
+    assert.match(stdout, /HIGH {4}native-addon@3\.1\.0/);
+    // The message wraps, so allow a line break inside it.
+    assert.match(stdout, /this version was published 2 hours\s+ago/);
     assert.equal(code, EXIT_FINDINGS);
   });
 
-  it("with --offline, doesn't contact the registry and says what was skipped", async () => {
-    const { stdout, registryCreated } = await run(["scan", CLEAN, "--offline"]);
+  it("with --offline, doesn't contact the registry and still runs the offline checks", async () => {
+    const { stdout, registryCreated } = await run(["scan", SCRIPT_ONLY, "--offline", "--fail-on", "low"]);
     assert.equal(registryCreated, false);
-    assert.match(stdout, /^note {2}Offline: skipped DL004 recent-release/m);
+    // Without metadata DL001 can't show the script or escalate, so it's low.
+    assert.match(stdout, /LOW {5}native-addon@3\.1\.0\n {10}Runs a script when it is installed/);
   });
 
   describe("--base", () => {

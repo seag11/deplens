@@ -36,28 +36,24 @@ export function pkg(overrides: Partial<PackageNode> = {}): PackageNode {
 
 /**
  * The context rules see by default: only the public npm registry is trusted,
- * there are no popular packages to compare names against, and no registry
- * metadata (as when offline).
+ * and there's no registry metadata (as when offline).
  */
 export const defaultContext: RuleContext = {
   now: NOW,
   packument: undefined,
   registryHosts: new Set(["registry.npmjs.org"]),
-  popularPackages: new Set(),
 };
 
 /**
- * One version's registry metadata. By default: published 30 days ago by
- * "maintainer", with no install script and no provenance, so no rule flags it.
+ * One version's registry metadata. By default: published 30 days ago, with
+ * no install script, so no rule flags it.
  */
 export function version(version: string, overrides: Partial<VersionInfo> = {}): VersionInfo {
   return {
     version,
     publishedAt: daysAgo(30),
-    publisher: { name: "maintainer", trusted: false },
     installScripts: {},
     buildsNativeAddon: false,
-    hasProvenance: false,
     ...overrides,
   };
 }

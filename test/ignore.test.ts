@@ -88,6 +88,6 @@ describe("unmatchedIgnores", () => {
 
   it("counts a rule as matched even when its package has no finding", () => {
     // The package exists, so the rule is valid; it just has nothing to accept today.
-    assert.deepEqual(unmatchedIgnores([{ rule: "DL004", package: "internal-lib", reason: "x" }], packages), []);
+    assert.deepEqual(unmatchedIgnores([{ rule: "DL001", package: "internal-lib", reason: "x" }], packages), []);
   });
 });

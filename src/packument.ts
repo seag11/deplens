@@ -5,7 +5,7 @@
  * every published version's manifest, plus a map of publish times. Full
  * packuments can be megabytes, so parsePackument() keeps only the handful of
  * fields the rules use. The smaller "abbreviated" format isn't enough,
- * because it leaves out publish times and publishers.
+ * because it leaves out publish times.
  */
 
 import { asString, isObject } from "./json.ts";
@@ -15,24 +15,11 @@ export const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall"] as const
 
 export type InstallScriptName = (typeof INSTALL_SCRIPTS)[number];
 
-/** Who published a version. */
-export interface Publisher {
-  /** The npm account name, or the CI identity for trusted publishing. */
-  readonly name: string;
-  /**
-   * True when the version was published through trusted publishing: npm
-   * accepted a short-lived token from the project's CI instead of a
-   * person's credentials.
-   */
-  readonly trusted: boolean;
-}
-
 /** One published version. */
 export interface VersionInfo {
   readonly version: string;
   /** When the version was published; undefined if the registry doesn't say. */
   readonly publishedAt: Date | undefined;
-  readonly publisher: Publisher | undefined;
   /** The install scripts this version declares, such as `{ postinstall: "node install.js" }`. */
   readonly installScripts: Readonly<Partial<Record<InstallScriptName, string>>>;
   /**
@@ -40,8 +27,6 @@ export interface VersionInfo {
    * `node-gyp rebuild` on install even without an install script.
    */
   readonly buildsNativeAddon: boolean;
-  /** True when the version carries a provenance attestation. */
-  readonly hasProvenance: boolean;
 }
 
 export interface Packument {
@@ -79,7 +64,7 @@ export function findVersion(packument: Packument, version: string): VersionInfo 
  *
  * "Before" means publish time, not version number, because the question the
  * rules ask is "what changed since the last release?". A fix released for an
- * older major version is still the latest thing the publisher did.
+ * older major version is still the latest thing the package's publishers did.
  */
 export function versionsBefore(packument: Packument, version: string): readonly VersionInfo[] {
   const publishedAt = findVersion(packument, version)?.publishedAt;
@@ -102,23 +87,11 @@ function readVersion(version: string, manifest: Record<string, unknown>, time: u
     if (command !== undefined) installScripts[name] = command;
   }
 
-  const user = manifest["_npmUser"];
-  const userName = isObject(user) ? asString(user["name"]) : undefined;
-  const publisher =
-    isObject(user) && userName !== undefined
-      ? { name: userName, trusted: isObject(user["trustedPublisher"]) }
-      : undefined;
-
-  const dist = isObject(manifest["dist"]) ? manifest["dist"] : {};
-  const attestations = dist["attestations"];
-
   return {
     version,
     publishedAt: parseDate(time),
-    publisher,
     installScripts,
     buildsNativeAddon: manifest["gypfile"] === true,
-    hasProvenance: isObject(attestations) && isObject(attestations["provenance"]),
   };
 }
 

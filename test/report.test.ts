@@ -68,8 +68,10 @@ describe("formatText", () => {
   });
 
   it("ends with warnings, so a quiet report isn't mistaken for a complete one", () => {
-    const text = formatText({ packageCount: 1, findings: [], ignored: [], warnings: ["Offline: skipped DL004 recent-release."] });
-    assert.equal(text, "deplens: no findings in 1 package\n\nnote  Offline: skipped DL004 recent-release.\n");
+    const text = formatText({ packageCount: 1, findings: [], ignored: [], warnings: ["Couldn't get registry metadata for 1 package (some-lib); registry checks were skipped for them."] });
+    assert.equal(text, "deplens: no findings in 1 package\n\n" +
+        "note  Couldn't get registry metadata for 1 package (some-lib); registry checks\n" +
+        "      were skipped for them.\n");
   });
 
   it("lists ignored findings with their reasons, without counting them", () => {

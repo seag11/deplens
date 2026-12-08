@@ -25,7 +25,7 @@ const WIDTH = 80;
 
 /**
  * Every value from outside deplens (package names and versions, dependency
- * paths, messages that quote scripts or publishers, ignore reasons, warnings)
+ * paths, messages that quote install scripts, ignore reasons, warnings)
  * goes through printable(), so it can't send escape sequences to the
  * terminal or rearrange how a line displays.
  */
