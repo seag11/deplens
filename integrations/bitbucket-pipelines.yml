@@ -1,0 +1,30 @@
+# deplens in Bitbucket Pipelines: an example pull request pipeline.
+#
+# UNTESTED: written from Bitbucket's documentation and not yet run on
+# Bitbucket. The fetch of the destination branch in particular needs checking.
+# Please report what works and what doesn't.
+#
+# Merge this into bitbucket-pipelines.yml. It runs deplens from a clone pinned
+# to a commit you have reviewed; deplens needs nothing but Node.js 22.18 or later.
+
+image: node:26
+
+clone:
+  # Full history, so --base can find where the branch split off.
+  depth: full
+
+pipelines:
+  pull-requests:
+    "**":
+      - step:
+          name: deplens
+          script:
+            - git clone https://github.com/seag11/deplens.git /tmp/deplens
+            - git -C /tmp/deplens checkout "<reviewed-commit-sha>"
+            # Bitbucket may clone only the pull request's own branch, so fetch
+            # the destination branch explicitly.
+            - git fetch origin "$BITBUCKET_PR_DESTINATION_BRANCH:refs/remotes/origin/$BITBUCKET_PR_DESTINATION_BRANCH"
+            - node /tmp/deplens/src/bin.ts scan . --base "origin/$BITBUCKET_PR_DESTINATION_BRANCH" --fail-on medium --markdown-file deplens-report.md
+          artifacts:
+            # Bitbucket has no job summary page; keep the Markdown report.
+            - deplens-report.md

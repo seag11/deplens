@@ -1,0 +1,56 @@
+# The GitHub Actions integration for deplens.
+#
+# A thin wrapper: all of deplens's logic lives in the CLI, and this file only
+# maps GitHub's concepts onto it (the pull request's base commit, the job
+# summary, GitHub's log commands). The work happens in integrations/github/run.sh.
+#
+# It runs deplens from this repository's source with the Node.js already set
+# up in the job, so it ships no compiled code and changes nothing else in the
+# job. Pin it to a reviewed commit: uses: seag11/deplens@<commit-sha>
+
+name: deplens
+description: Flag npm supply chain risks that npm audit misses, with an explanation for every finding
+author: seag11
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  fail-on:
+    description: >
+      Fail the step if any finding is at least this severe: low, medium or high.
+      medium (the default) also fails on versions published in the last 3 days,
+      which works as a cooldown for new releases.
+    default: medium
+  working-directory:
+    description: Folder containing package-lock.json or npm-shrinkwrap.json, relative to the repository root.
+    default: "."
+  base:
+    description: >
+      Git ref or commit to compare against: only packages added or changed since the
+      current branch split from it are checked. Defaults to the pull request's base
+      commit, and to a full scan outside pull requests. Needs the repository's history
+      (fetch-depth: 0 in actions/checkout).
+    default: ""
+  registries:
+    description: Registries packages may come from, one URL per line. Defaults to the public npm registry.
+    default: ""
+  offline:
+    description: Set to "true" to skip the checks that need registry metadata.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Check npm supply chain risks
+      shell: bash
+      # Inputs are passed as environment variables and never written into the
+      # script itself. Interpolating ${{ }} expressions into a script is how
+      # workflow script injection happens.
+      env:
+        DEPLENS_FAIL_ON: ${{ inputs.fail-on }}
+        DEPLENS_DIR: ${{ inputs.working-directory }}
+        DEPLENS_BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
+        DEPLENS_REGISTRIES: ${{ inputs.registries }}
+        DEPLENS_OFFLINE: ${{ inputs.offline }}
+      run: bash "$GITHUB_ACTION_PATH/integrations/github/run.sh"

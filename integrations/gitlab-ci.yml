@@ -1,0 +1,30 @@
+# deplens in GitLab CI: an example job for merge request pipelines.
+#
+# UNTESTED: written from GitLab's documentation and not yet run on GitLab.
+# Please report what works and what doesn't.
+#
+# Copy this job into .gitlab-ci.yml. It runs deplens from a clone pinned to a
+# commit you have reviewed; deplens needs nothing but Node.js 22.18 or later.
+
+deplens:
+  image: node:26
+  stage: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    # Full history, so --base can find where the branch split off.
+    GIT_DEPTH: "0"
+    # The deplens commit to run. Pin one you have reviewed.
+    DEPLENS_COMMIT: "<reviewed-commit-sha>"
+  script:
+    - git clone https://github.com/seag11/deplens.git /tmp/deplens
+    - git -C /tmp/deplens checkout "$DEPLENS_COMMIT"
+    # CI_MERGE_REQUEST_DIFF_BASE_SHA is where the merge request's branch split
+    # off. deplens's exit code is the job's result: no pipe, so nothing can
+    # hide it.
+    - node /tmp/deplens/src/bin.ts scan . --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --fail-on medium --markdown-file deplens-report.md
+  artifacts:
+    # GitLab has no job summary page; keep the Markdown report as an artifact.
+    when: always
+    paths:
+      - deplens-report.md
