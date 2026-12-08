@@ -1,247 +1,236 @@
 # deplens: project plan
 
-An npm supply chain risk analyzer. Point it at a project with a `package-lock.json` and it flags risk signals that `npm audit` misses. `npm audit` only reports versions with a published advisory, so a malicious version published an hour ago passes. deplens looks at how each dependency was published and where it comes from, and explains every finding in plain language.
+**deplens makes sure the install script you approve is the one that runs.**
+
+Every npm package has two descriptions of itself:
+
+- **the registry's metadata**: what the npm website, `npm view`, lockfile generation, metadata-based tools and install-script approval prompts read;
+- **the `package.json` inside the published tarball**: part of what actually gets installed and run.
+
+The registry checks that the two agree on name and version, and has done since 2023. It doesn't check that they agree on anything else, including the install scripts. A package can show a familiar install script, or none, in its metadata and ship a different one in its tarball. Which one runs depends on how you install:
 
 ```
-package-lock.json ──► parse ──► packages ──► (diff against base) ──► rules ──► findings ──► report
-                                                                      ▲
-                                                     registry metadata (optional)
+                       registry metadata          tarball package.json
+                       (what reviewers see)       (what's inside)
+npm install            resolves and runs ◄─────
+npm ci (lockfile, CI)                              ─────► runs this script
 ```
 
-Example output:
+So a disguised package passes human review, passes every tool that reads registry metadata, and passes an install-script approval, because an approval names a package version, not a script. It then runs a different script in CI.
+
+deplens downloads each new or changed dependency's tarball, reads its `package.json`, and reports any install script, dependency or executable the registry metadata doesn't show. Approved packages get the strongest finding. It also keeps two checks on what runs at install and where code comes from (DL001, DL002).
 
 ```
 $ deplens scan --base origin/main
-deplens: 1 finding in 14 changed packages (1,203 total)
+deplens: 1 finding in 3 changed packages of 412 (1 high)
 
-HIGH  DL006 provenance-dropped  example-utils@2.4.1
-  2.4.0 and the 11 versions before it carry npm provenance from GitHub Actions. 2.4.1 has none.
-  why:  A version published with a stolen npm token can't carry a provenance attestation
-        from the project's CI. This is what an account takeover looks like from outside.
-  via:  my-app > some-lib@3.1.0 > example-utils@2.4.1
-  fix:  Pin example-utils to 2.4.0 and check the project's repository before upgrading.
+DL007 hidden-install-script
+  why  This version's registry metadata shows a different install script from the one in
+       its tarball. npm ci, which CI uses, runs the tarball's script...
+  fix  Don't merge or approve. The package's published description doesn't match its
+       contents...
+
+  HIGH    native-addon@3.2.0
+          Approved in allowScripts, but the tarball runs postinstall "node setup.js";
+          the registry shows install "node-gyp rebuild"
+          via my-app > native-addon@3.2.0
+
+note  Install scripts of 2 other changed packages match their tarballs.
 ```
 
-## Why it's worth building
+## Why this focus
 
-- **Timely.** The large npm compromises of recent years, including self-spreading attacks that hijacked maintainer accounts, shipped as fresh versions of packages people already trusted. None had an advisory when it landed.
-- **Different signals catch different attacks.** Most large compromises came from an attacker gaining publishing access to a trusted package: a phished maintainer, a stolen token, or a hijacked CI workflow. Many ran their payload from an install script added to the new version. Others hid it in the library code itself, where an install-script check sees nothing but a check for very recent releases still fires. The README should say this plainly.
-- **Explainable.** deplens is a small, open tool where every finding names the facts that triggered it and says why they matter.
-- **Pairs with the CI secret scanner.** Stealing CI and npm tokens is a common goal of these attacks, and stolen tokens are how they spread. The two make a "protect your pipeline" pair of GitHub Actions.
+Researched and measured before choosing (December 2026).
+
+**The gap is open.** The registry still validates only name and version, with no announced plan to extend the check. Current npm clients (10, 11 and 12) still run different install scripts under `npm install` and `npm ci` for the same mismatched version.
+
+**npm 12 makes the check more relevant, not less.** npm 12 blocks dependency install scripts until a project approves them, and pins each approval to a version. That changes where the risk sits:
+
+- **Unapproved packages are handled by npm 12:** a hidden script doesn't run, whichever version of it is real.
+- **Approved packages become the target.** Packages that legitimately need a script (native builds, binary downloaders) are approved, and every update needs re-approving. An attacker who controls one of them can publish a version whose registry metadata shows the familiar script while the tarball holds a small dropper. The reviewer renews an approval they've given many times, and `npm ci` runs the dropper.
+- **Install time is what credential-stealing attacks want:** it runs on developer machines and in CI, with tokens and secrets within reach, before any of the project's own code runs. A visible new install script is the most scrutinised signal in reviews and tools, and a disguise removes it from everything that reads the registry.
+
+**npm 12 isn't the default yet.** As of December 2026, no Node release ships with it: Node 24 and 26 include npm 11, and Node 22 includes npm 10, all of which run install scripts without asking. Until teams upgrade, hidden scripts run by default.
+
+**It's precise.** Across 1,278 real packages (a 338-package production lockfile and the 940 most recent publishes), the registry metadata and the tarball agreed in every case once five known harmless differences were normalised. A finding is therefore worth acting on.
+
+**It lasts.** Published versions can never change, so mismatched versions stay installable even if the registry is fixed. Private registries and mirrors validate differently, or not at all.
+
+**What deplens offers:** a free check that runs locally or in any CI, sends nothing to a third party, has no runtime dependencies, and explains every finding.
+
+**Honest limits.** This attack is rare today, so the check is a safety net that should almost never fire. That's why reports say what was verified, not only what failed. It needs an attacker who can already publish, and it adds stealth to that attack rather than enabling it. It doesn't judge malicious code in a package's normal files; that's a different problem (see "Later").
 
 ## Principles
 
-1. **Small first.** Six signals done well beat fifteen done loosely. New signals get added when the evaluation shows a gap, not before.
+1. **One focus.** A sharp tool beats a broad one. New checks must serve the focus, and get added when measurements show a gap, not before.
 2. **Rules are pure functions.** Rules never do I/O. They take a package plus its metadata and return findings, which keeps them easy to test and lets the tool run offline.
 3. **Every finding explains itself.** Each one shows the evidence, why it matters, how to fix it, and the dependency path that pulled the package in. No risk scores.
-4. **Diff first.** In CI the question is "what did this PR add?" Scanning only changed packages keeps the noise and the number of registry requests low.
+4. **Diff first.** In CI the question is "what did this change add?" Checking only new and changed packages keeps the noise and the number of registry requests low.
 5. **Practise what it preaches.** Zero runtime dependencies. Scans its own lockfile in CI. Published with npm provenance, once it's on npm.
-6. **Portable.** deplens works wherever npm and git do. The engine works on lockfile text and knows nothing about git or CI; the CLI uses only plain git; knowledge of a particular platform (GitHub, GitLab, Bitbucket) lives only in thin integrations at the edge. Supporting a new platform should never touch the engine or the rules.
+6. **Portable.** deplens works wherever npm and git do. The engine works on lockfile text and knows nothing about git or CI; the CLI uses only plain git; knowledge of a particular platform (GitHub, GitLab, Bitbucket) lives only in thin integrations at the edge.
 
-## Signals
+## Checks
 
-Six rules. IDs are stable, so ignores and links never break.
+| ID | Check | Status | Severity |
+|---|---|---|---|
+| DL001 | `install-script` | Built. Will read the tarball's scripts when online | low; high when the script is new or the version is fresh |
+| DL002 | `unusual-source` | Built | medium for git; high for http, another host or no integrity hash |
+| DL007 | `hidden-install-script` | Milestone 3 | high |
+| DL008 | `manifest-mismatch` | Milestone 3 | medium |
 
-| ID | Name | Needs | Fires when | Severity |
-|---|---|---|---|---|
-| DL001 | `install-script` | lockfile; registry to escalate | The lockfile marks the package `hasInstallScript` (preinstall, install or postinstall) | low; high if the previous version had no install script, or this version is less than 3 days old |
-| DL002 | `unusual-source` | lockfile | `resolved` is a git URL, uses `http://`, or points at a host that isn't a configured registry; or there's no `integrity` hash | medium for git; high otherwise |
-| DL003 | `typosquat` | bundled list | The name is one or two edits away from a popular package | high |
-| DL004 | `recent-release` | registry | This version was published less than 3 days ago | medium |
-| DL005 | `new-publisher` | registry | This version is less than 90 days old, and the npm account that published it (`_npmUser`) never published an earlier version | low |
-| DL006 | `provenance-dropped` | registry | Earlier versions have provenance attestations and this one doesn't | high |
+DL003 `typosquat`, DL004 `recent-release`, DL005 `new-publisher` and DL006 `provenance-dropped` were retired in milestone 1 of the re-scope. Retired IDs are never reused.
 
-Install scripts are common in legitimate packages (native binaries, compilers), so DL001 is informational unless the script is new or the version is brand new. The default `--fail-on high` stops a build only on the strongest signals. For pull-request scans the README recommends `--fail-on medium`, which turns DL004 into a cooldown gate: a version published in the last 3 days fails the check until it has had time to be noticed and pulled if it's malicious.
+**DL007 hidden-install-script (high).** The tarball's `preinstall`, `install` or `postinstall` differs from the registry's: a script only in the tarball, a script only in the registry, or the same script name with a different command. Any difference matters, because `npm install` runs the registry's script and `npm ci` runs the tarball's. The one exception is the `node-gyp rebuild` install script npm adds to the registry metadata for native addons.
 
-Checked against recent large compromises, the defaults should fail CI on an install script added to a fresh version, on a missing provenance attestation, and on a typosquatted dependency slipped into a new release. A payload hidden in library code, with no install script, is caught only by DL004, which is why the medium threshold is the recommended one for pull requests.
+The message says whether the project has approved this package's scripts:
 
-### Notes
+- **Approved** (`allowScripts` lists the package, by name or by this version): the most urgent case. "Approved in allowScripts, but the tarball runs …". The approval was given for what the registry showed.
+- **Not approved:** still `high`. On npm 12 the script won't run without an approval, but the disguise itself is a strong sign of malicious intent, and on npm 10 and 11 it runs anyway.
 
-**Install scripts (DL001).** The strongest sign of a self-spreading attack is an install script appearing in a package that never had one: worms republish each victim's other packages with a script added, and legitimate packages almost never add one in a patch release. With registry metadata, DL001 compares this version's `scripts` (preinstall, install, postinstall) and `gypfile` with the version published just before it, and reports `high` if the earlier version had none. It also reports `high` when the version is less than 3 days old, since a fresh version that runs code on install is the most common shape of a compromised release. Offline, or for a package's first version, it stays `low`. The message says which case applies.
+**DL008 manifest-mismatch (medium).** The tarball declares something the registry hides:
 
-**Recent releases (DL004)** is the one signal that fires for every recent large compromise, because malicious versions are usually found and pulled within hours to a few days. Waiting a few days before installing a new version (a cooldown) is now standard advice, and the major package managers have a setting for it. DL004's fix text should point to those settings (`min-release-age` in npm, `minimumReleaseAge` in pnpm), so the cause gets fixed and not only reported.
+- a dependency (in any of `dependencies`, `optionalDependencies` or `peerDependencies`) that no registry field lists, or lists with a different version range in the same field;
+- a `bin` executable, which is linked into `node_modules/.bin` and can shadow a command.
 
-**"Recent maintainer changes" becomes DL005.** The registry exposes only the current maintainer list, with no history. Each version does record who published it, so "published by an account that never released this package before" can be computed from one metadata request. Two caveats keep it at `low`:
+Things the registry shows but the tarball lacks are not flagged. Every client installs dependencies from the registry's list, so reviewers see what gets installed. `medium` because no client installs a hidden dependency today; it fails CI under the recommended `--fail-on medium` for pull requests, but not under the default `high`.
 
-- It targets handover attacks, where a new person is given publishing rights. It doesn't catch stolen accounts or tokens, because those publish as the real maintainer. The README should say so.
-- Projects moving to trusted publishing start publishing as npm's OIDC identity instead of a person. That is a security improvement, not a risk, so a version published through trusted publishing doesn't count as a new publisher.
+**Normalisation rules** (each measured on real packages, each with a test):
 
-It also only looks at versions published in the last 90 days. The rule fires only on a new publisher's first release, so the noise came from lockfiles still pinning such a release long after the fact: a 7-year-old release by a then-new maintainer, or an organisation's switch to a new publishing account months ago. A version public that long without being pulled has had time to be scrutinised, and handover attacks have historically been found within weeks to a few months. The trade-off: a handover attack that goes unnoticed for more than 90 days isn't flagged.
+| Harmless difference | Rule |
+|---|---|
+| `bin` as a string vs an object, or with a `./` prefix | Normalise to `{name: path}` before comparing |
+| npm's added `node-gyp rebuild` install script for native addons | Accept it on the registry side when `gypfile` is set |
+| Older publishing tools copy `optionalDependencies` into `dependencies` | Only flag what the tarball has and the registry hides |
+| The same dependency in two fields with different ranges | Compare each field with the same field |
+| A byte-order mark at the start of `package.json` | Strip it before parsing |
 
-**Typosquatting (DL003).** Compare against a bundled list of the top ~5,000 packages by weekly downloads, regenerated by a script. Use Damerau-Levenshtein distance (it counts swapped letters as one edit): distance 1 for names of up to 8 characters, 2 for longer ones. Also compare with separators removed, so `some-lib` matches `somelib`. Skip the check when the name is itself on the popular list. Use the real package name, not the lockfile key, since `npm:` aliases can make them differ.
+**Reporting what was verified.** Because the check should almost never fire, every report says how many changed packages had their install scripts and manifests verified against their tarballs, and which ones couldn't be checked and why (offline, too large, not yet downloadable). Silence then reads as "verified", not "didn't look".
 
-**Provenance (DL006)** reads `dist.attestations` from the version metadata. It's one of the strongest signals available, because a stolen token can publish a version but can't produce the project's CI attestation. It isn't a guarantee: an attacker who hijacks the project's own CI workflow publishes with a valid attestation, so the README must not present provenance as proof that a version is safe. DL001 and DL004 still fire in that case.
+**DL001 install-script** stays as it is: `low` for any install script, `high` when the version published just before had none or the version is less than 3 days old. Once tarballs are read, it uses the tarball's scripts, so it's accurate even when the registry is wrong.
+
+**DL002 unusual-source** stays as it is: a git repository (medium), plain http, a host that isn't a configured registry, or a registry package without an integrity hash (high). Local `file:` dependencies aren't flagged.
 
 ## Architecture
 
-A handful of modules with one rule: rules don't do I/O. The registry client and the clock are passed in, so tests use recorded responses and a fixed date.
+Rules stay pure; new inputs reach them through `RuleContext`. The registry client and the clock are passed in, so tests use recorded responses and a fixed date.
 
 ```
 src/
   types.ts          PackageNode, Finding, Rule, RuleContext, Report
   lockfile.ts       package-lock v2/v3 → PackageNode[] (with shortest dependency path)
-  source.ts         where a package was downloaded from (shared by DL002 and the engine)
-  packument.ts      registry metadata → the few fields rules read, plus pure queries
-  registry.ts       RegistryClient interface + HTTP implementation (the only network I/O)
-  edit-distance.ts  bounded Damerau-Levenshtein distance
-  json.ts           helpers for reading untrusted JSON
   diff.ts           base vs head → added or changed packages
   git.ts            reads the base lockfile at a git ref (the only module that runs git)
+  config.ts         reads and validates .deplens.json
+  ignore.ts         sets accepted findings aside, keeping their reasons
+  source.ts         where a package was downloaded from
+  packument.ts      registry metadata → the few fields rules read, plus pure queries
+  registry.ts       RegistryClient interface + HTTP implementation (the only network I/O)
+                    + tarballManifest(url): stream the tarball, stop after package.json   (milestone 2)
+  tar.ts            streaming tar reader: finds the top-level package.json, pure          (milestone 2)
+  manifest.ts       normalisation and comparison of registry vs tarball manifests, pure   (milestone 3)
+  approvals.ts      reads allowScripts from the project's package.json, pure              (milestone 3)
+  json.ts           helpers for reading untrusted JSON
   rules/            one file per rule, plus index.ts listing them; recency.ts is shared
-  analyze.ts        parse → (diff) → fetch metadata → run rules → (apply ignores)
-  report/           text.ts, json.ts, markdown.ts (job summaries, PR comments), summary.ts (shared)
-  cli.ts            node:util parseArgs, exit codes
-  action.ts         GitHub Action entry point (milestone 4)
-data/popular.json   (milestone 2, from the separate list project)
-test/
+  analyze.ts        parse → (diff) → fetch metadata and tarball manifests → run rules → apply ignores
+  report/           text.ts, json.ts, markdown.ts, summary.ts, printable.ts
+  cli.ts            arguments, files, exit codes (the only module that reads or writes files)
+  bin.ts            the executable
+action.yml          the GitHub Action
+integrations/       the Action's script, and example GitLab CI and Bitbucket pipelines
 ```
 
-### Core types
-
-```ts
-type Severity = "low" | "medium" | "high";
-
-interface PackageNode {
-  name: string;          // real name, after npm: alias resolution
-  version: string;
-  resolved?: string;
-  integrity?: string;
-  hasInstallScript: boolean;
-  dev: boolean;
-  bundled: boolean;      // ships inside its parent's tarball
-  path: string[];        // shortest chain from the root
-}
-
-interface Rule {
-  id: string;            // "DL006"
-  name: string;          // "provenance-dropped"
-  why: string;           // written once, shown with the rule's findings
-  fix: string;
-  check(pkg: PackageNode, ctx: RuleContext): Match | undefined;   // pure
-}
-
-interface Match {        // what a rule saw; the engine adds rule, package and path
-  severity: Severity;
-  message: string;       // one line, with specifics
-  evidence: Record<string, string | number | boolean>;
-}
-
-interface Finding {
-  ruleId: string;
-  ruleName: string;
-  severity: Severity;
-  package: { name: string; version: string };
-  message: string;
-  evidence: Record<string, string | number | boolean>;
-  via: string[];
-}
-
-function analyze(input: AnalyzeInput): Report;   // { packageCount, findings }
-```
-
-Rules return at most one `Match` per package, and the engine turns it into a `Finding`. `why` and `fix` live on the rule, not on each finding, so the explanation is written once.
-
-`RuleContext` carries the analysis time (`now`) and this package's registry metadata (`packument`, undefined when offline or unavailable), so rules never read the clock or the network. Each rule declares `needsRegistry`, and `analyze()` is async and accepts a `RegistryClient` and a `now`.
-
-With no registry client (`--offline`), the three registry rules are skipped and the report's `warnings` say so. DL001 still runs, without its escalation. Packages whose metadata can't be fetched are checked offline and listed in a warning, so a quiet report is never mistaken for a complete one. Metadata is fetched once per package name, only for packages that came from a registry, from the registry the package was downloaded from. There is no disk cache: diff mode keeps request counts small enough not to need one.
-
-Full packuments are needed, because the abbreviated format leaves out publish times and publishers. They can be several megabytes for packages with long histories.
+- **`RuleContext` gains `tarballManifest` and `approved`.** The first is the tarball's `package.json` fields, undefined when offline or unavailable, just as `packument` works today. The second is whether `allowScripts` approves this package version.
+- **Approvals are read from the scanned folder's `package.json`,** using npm 12's format (`"name@version": true`, or a name-only entry). A denial (`false`) or an absent entry means not approved. The CLI reads the file and the engine receives its text, so the engine stays free of I/O.
+- **Streaming with an early stop:** most tarballs are abandoned after a few kilobytes, about 0.3 MB on average in the measurements. A tarball whose `package.json` isn't within the first 5 MB is skipped and listed, never silently passed.
+- **No integrity check of its own:** registry tarballs can't change once published, and `npm ci` verifies the hash at install, so reading the same URL reads the same bytes.
+- **Offline,** DL007 and DL008 can't run, and the report says so. DL001 (without its escalation) and DL002 still run.
+- **Zero runtime dependencies:** the tar reader is about 100 lines on top of Node's `zlib`. The architecture test keeps `tar.ts`, `manifest.ts` and `approvals.ts` pure.
 
 ### Interface
 
 ```
-deplens scan [dir] [--base GIT_REF] [--offline] [--json] [--fail-on low|medium|high] [--registry URL]...
+deplens scan [dir] [--base GIT_REF] [--offline] [--json] [--markdown-file PATH]
+             [--fail-on low|medium|high] [--registry URL]...
 ```
 
-`--registry` lists the registries packages may come from (default: the public npm registry), so teams using a private registry don't see every package flagged.
-
-`--base` reads the base lockfile at the merge base of REF and the current commit, the point where the branch split off, with `git show <merge-base>:./package-lock.json` (relative to the scanned folder, so monorepo subfolders work) and scans only packages that are new or changed. A package counts as changed when its name and version are new, or when the same version now has a different source or integrity hash, since that is a different download. If the base had no lockfile, every package counts as new and a warning says so. Git runs without a shell, and refs starting with `-` are refused, so a ref can't be used to pass options to git. Exit codes: `0` nothing at or above `--fail-on`, `1` findings at or above it, `2` error.
-
-Ignores go in an optional `.deplens.json`, and each one needs a reason. An optional `version` limits an ignore to one release; without it, future versions are covered too, which for the release-based rules (DL001, DL004–DL006) would hide a future compromised release:
-
-```json
-{ "ignore": [
-    { "rule": "DL002", "package": "internal-lib", "reason": "Our own git-hosted package" },
-    { "rule": "DL001", "package": "native-addon", "version": "3.1.0", "reason": "Reviewed its build script" }
-] }
-```
-
-The GitHub Action wraps the same `analyze()`. In a pull request it diffs against the base branch automatically and writes a Markdown table to the job summary:
-
-```yaml
-- uses: seag11/deplens@<commit-sha>   # pin a reviewed commit
-  with:
-    fail-on: medium   # recommended for pull requests: enforces the 3-day cooldown
-```
+- `--registry` lists the registries packages may come from (default: the public npm registry).
+- `--base` reads the base lockfile at the merge base of REF and the current commit, relative to the scanned folder, and checks only packages that are new or changed (a new version, or the same version from a different source or with a different integrity hash). If the base had no lockfile, every package counts as new and a warning says so. Git runs without a shell, and refs starting with `-` are refused.
+- Exit codes: `0` nothing at or above `--fail-on`, `1` findings at or above it, `2` error.
+- Accepted findings go in an optional `.deplens.json`, each with a required reason and an optional exact `version`. Validation is strict, accepted findings are always shown, and entries that match no package produce a warning.
+- The GitHub Action (`action.yml`) runs the CLI from the repository's source on the job's own Node.js, defaults `fail-on` to `medium` and `base` to the pull request's base commit, writes the Markdown report to the job summary, and prints the scan inside a `::stop-commands::` block. Example GitLab CI and Bitbucket pipelines are in `integrations/`, untested until run on those platforms.
 
 ## Technology
 
-TypeScript on Node ≥ 22.18 with zero runtime dependencies: `fetch`, `node:util` `parseArgs`, `node:test` and `node:fs` cover everything. Tests run the `.ts` sources directly with Node's built-in type stripping, so the code sticks to syntax Node can strip (`erasableSyntaxOnly`). With no runtime dependencies, deplens runs straight from a clone with `node src/bin.ts`: no install and no build. The only dev dependencies are `typescript` and `@types/node`, the latter pinned to the oldest supported Node line so newer APIs can't slip in.
+TypeScript on Node ≥ 22.18 with zero runtime dependencies: `fetch`, `zlib`, `node:util` `parseArgs`, `node:test` and `node:fs` cover everything. Tests run the `.ts` sources directly with Node's built-in type stripping, so the code sticks to syntax Node can strip (`erasableSyntaxOnly`). With no runtime dependencies, deplens runs straight from a clone with `node src/bin.ts`: no install and no build. The only dev dependencies are `typescript` and `@types/node`, the latter pinned to the oldest supported Node line so newer APIs can't slip in.
 
-**Node versions.** The minimum is 22.18, the first Node 22 release that strips types without a flag. CI tests every supported line: 22 (maintenance, end of life 2027-04-30), 24 (maintenance LTS) and 26 (active LTS since 2026-10-28). All three pass the full suite and run the sources without warnings. When Node 22 reaches end of life, raise `engines` to Node 24, move `@types/node` to the 24 line, and drop 22 from CI.
+**Node versions.** The minimum is 22.18, the first Node 22 release that strips types without a flag. CI tests every supported line: 22 (maintenance, end of life 2027-04-30), 24 (maintenance LTS) and 26 (active LTS). When Node 22 reaches end of life, raise `engines` to Node 24, move `@types/node` to the 24 line, and drop 22 from CI.
 
 ## Testing
 
 - **Rules:** a table of cases per rule, built from plain objects. Rules are pure, so no mocks.
-- **Architecture:** `test/architecture.test.ts` follows every import from `src/rules/` and `src/report/`, transitively, and fails on anything that reaches I/O: Node built-ins or packages, deplens's own I/O modules (registry, git, CLI, engine), or globals such as `fetch` and `Date.now()`. Each failure names the import chain that leads to it, and a self-test runs the checker on a deliberately impure scratch tree.
-- **Lockfile parser:** a few real lockfiles as fixtures (a small app, a workspaces monorepo, an `npm:` alias, a git dependency).
-- **analyze():** end-to-end with a fake `RegistryClient` that reads recorded JSON from `test/fixtures/registry/`, and a fixed date. No network.
-- **Attack shapes:** one synthetic fixture per pattern, checking which rules fire and that the default and recommended thresholds give the expected result:
-  - a stolen token publishing a patch release that adds an install script, with no provenance
-  - a hijacked CI workflow publishing with valid provenance and an install script
-  - a payload in library code, with no install script
-  - a new release that adds a typosquatted dependency
-  - a git-hosted dependency
-  - a legitimate project switching to trusted publishing (should stay quiet)
+- **Architecture:** `test/architecture.test.ts` follows every import from `src/rules/` and `src/report/`, transitively, and fails on anything that reaches I/O.
+- **Tar reader:** archives built in the tests themselves (ustar, pax long names, an entry after a large file, a truncated stream).
+- **Comparison:** one case per normalisation rule, and one per kind of hidden difference.
+- **Approvals:** pinned, name-only and denied entries, and a missing `allowScripts`.
+- **Attack shapes, end to end** (fake registry, no network), including the shapes that aren't caught yet:
+  - an approved native addon whose registry metadata shows its familiar script while the tarball runs a dropper (the main case);
+  - an unapproved package whose registry metadata shows no install script but whose tarball has one;
+  - a hidden dependency and a hidden `bin`;
+  - a new install script on a fresh version, and a git-hosted dependency;
+  - a payload in a package's normal code (not caught; see "Later");
+  - a legitimate native addon with the `node-gyp` normalisation (stays quiet, counted as verified).
+- **npm's behaviour, reproduced:** a test against a small local registry confirming that `npm install` and `npm ci` run different scripts for a mismatched version, so the README states something demonstrated here, not only reported elsewhere.
+- **Lockfile, diff, git, config, reporters, the CLI and the Action:** existing suites, unchanged by the re-scope.
 
 ## Evaluation
 
-As with dgalens, publish numbers, not adjectives. Add the results table to the README.
+Publish the numbers in the README:
 
-- **Noise:** scan the lockfiles of ~10 popular open source projects and count findings per severity. Target: no high findings on a clean lockfile.
-- **Typosquats:** recall on npm names from the OpenSSF [malicious-packages](https://github.com/ossf/malicious-packages) dataset; false positives on the top 10,000 npm names.
+- **Noise:** zero findings expected on clean lockfiles. Re-run the 1,278-package measurement and ~10 popular open-source lockfiles with the real implementation.
+- **Detection:** the public 2023 proof-of-concept package, which is still served, plus the synthetic attack shapes.
+- **Cost:** bytes and seconds per changed package, with and without `--base`.
 
 ## Milestones
 
 Each one is a complete stopping point.
 
-1. **Offline core (1–2 weekends). Done.** Lockfile parser, DL001–DL002, text and JSON output, the `scan` CLI with `--fail-on` and `--registry`, CI that runs the tests and scans deplens itself.
-2. **Typosquatting (1 weekend).** In three steps:
-   1. *Done.* Edit distance with an early exit at the limit, and the DL003 rule, with the popular list passed in as an input. A worst-case full scan (1,500 packages against 5,000 names) takes about 1.2 s.
-   2. Bundle a list of popular packages and use it by default. *Waiting on a separate project:* existing lists are built from share-alike (CC BY-SA) data, so the list will come from a separate MIT-licensed repository that crawls npm's registry and downloads API directly. deplens copies the published list in with an update script, keeping zero runtime dependencies.
-   3. The typosquat evaluation, once the list exists.
-3. **Registry rules (1–2 weekends). Done.** Registry client (8 concurrent requests, one retry on 429 or 5xx, 30 s timeout), DL004–DL006, DL001's escalation, DL005's trusted-publishing exception, `--offline`, warnings when registry checks couldn't run, a recorded registry fixture, and the attack-shape scenarios. An online scan of a 132-package project takes about 2.5 s.
-4. **Diff and Action (1 weekend).** In three steps:
-   1. *Done.* `--base <git-ref>`: scan only new or changed packages, fetching registry metadata only for them. On a test project, bumping one dependency gave 27 changed packages of 159, checked in 0.55 s instead of 2.8 s for the full tree.
-   2. *Done.* `.deplens.json` ignores, each with a required reason and an optional exact `version`. Ignores are applied after the rules run; accepted findings move to the report's `ignored` list and are always shown with their reasons, never silently dropped. Validation is strict (unknown keys, unknown rule IDs, missing reasons and version ranges are errors), since a typo in a security configuration would otherwise ignore nothing silently. Entries whose name and version match no package in the whole lockfile produce a warning, which catches misspellings and stale entries, with or without `--base`.
-   *Done, ahead of step 3:* `--markdown-file <path>` writes a Markdown report (summary, findings table, rule explanations, accepted findings, notes) for a job summary or pull request comment, on any platform. Everything that comes from packages, the registry or `.deplens.json` is escaped, since a pull request can change the lockfile and anyone can publish a package: a crafted name or script can't add links, images or HTML. `src/report.ts` became `src/report/`, one file per format.
-   *Done:* output hardening. Text and Markdown output show control characters, invisible format characters (including right-to-left overrides) and line separators from untrusted values as visible `\u{…}` escapes, so a crafted package name or script can't hide lines, fake a clean result or reorder text in a terminal, log or page. The Markdown report cuts values to 500 characters and gives each growing section a byte budget, staying well under GitHub's 1 MiB job-summary limit, with a line counting anything left out. JSON needs neither: `JSON.stringify` escapes control characters, and programs don't render it.
-   3. *Done.* The GitHub Action: a composite `action.yml` whose single step runs `integrations/github/run.sh`. Decisions: `fail-on` defaults to `medium` (the recommended level for pull requests); `base` defaults to the pull request's base commit, with a full scan elsewhere; the Action uses the job's own Node.js and stops with a clear error if it's older than 22.18, rather than installing Node and changing it for the rest of the job. Inputs reach the script only as environment variables, never interpolated into it, and the scan's output is printed inside a `::stop-commands::` block with a random token. The script is tested locally (fail-on, registries, base, the Node check, the stop-commands block); CI runs the Action from the repository itself (`uses: ./`) on the fixtures and on deplens's own lockfile. Example pipelines for GitLab CI and Bitbucket Pipelines are in `integrations/`, marked untested until run on those platforms.
-5. **Release (1 weekend).** GitHub only, for now: README with one section per signal and the evaluation results, a `SECURITY.md` saying how to report a vulnerability, and a tagged GitHub release. deplens runs from a clone, so nothing is published to npm (`package.json` is marked `private`, which makes `npm publish` refuse).
+1. **Re-scope (1 session). Done.** DL003–DL006 retired, with their code, tests and the parsing they alone needed; the README re-positioned around approval integrity; this plan.
+2. **Tarball manifests (1–2 sessions).** `tar.ts`, `registry.tarballManifest()`, engine wiring, size cap, and the "verified" and "couldn't check" reporting.
+3. **The checks (1–2 sessions).** `manifest.ts`, `approvals.ts`, DL007, DL008, DL001 reading the tarball's scripts, the normalisation rules, the attack-shape tests and the local-registry reproduction.
+4. **Evaluation (1 session).** The measurements above, in the README.
+5. **Release (1 session).** A write-up in `docs/` explaining the gap, the npm 12 approval angle and the measurements, linked from the README; `SECURITY.md`; a tagged GitHub release. Then run it on the Bitbucket production app.
 
-## Later, if the evaluation or users call for it
+**Built before the re-scope** (still in use): the lockfile parser with dependency paths, DL001 and DL002, the registry client, `--base` with merge-base comparison, `.deplens.json` ignores, text, JSON and Markdown reports with safe display of untrusted text, the architecture test, the GitHub Action, and the example GitLab and Bitbucket pipelines. Git history has the details.
 
-- More signals: suspicious install-script contents, a dependency added in a patch release, packages less than a month old, a release after a long period with no releases, a published tarball that doesn't match the source repository.
+## Later
+
+- **Approval help:** a command that lists the packages awaiting approval with the script each tarball really contains, and what changed since the last approved version, for use before `npm approve-scripts`.
+- **Code-change review:** report new capabilities (network, child processes, `eval`, scrambled code) that a dependency update adds to its normal code. It reuses the tarball pipeline from milestone 2, and catches malicious code this focus doesn't.
+- `main`, `exports`, `os`, `cpu` and `engines` in the comparison.
+- pnpm and Yarn lockfiles, and pnpm's `allowBuilds` approvals.
 - SARIF output for GitHub code scanning.
-- `pnpm-lock.yaml` and `yarn.lock`.
-- **Publish to npm, once deplens has run in a production app for a while.** Before the first publish: an npm account with two-factor authentication and a dedicated alias email (maintainer emails are public in package metadata), trusted publishing from GitHub Actions with provenance and no long-lived tokens, and removing `"private": true`. The Action could then run the published package instead of the clone.
-- Portability extension points, each small and kept at the edge:
-  - `--base-lockfile <path>`, for CI setups without git history. The engine already accepts a base lockfile's text.
-  - Detecting the CI platform from its environment variables to fill in `--base` automatically: one table of platforms in its own module.
-  - Output formats other platforms display natively (merge request reports, code insights), as new reporters beside text and JSON.
-- A disk cache for full-tree scans.
+- **Publish to npm, once deplens has run in a production app for a while.** Before the first publish: an npm account with two-factor authentication and a dedicated alias email (maintainer emails are public in package metadata), trusted publishing from GitHub Actions with provenance and no long-lived tokens, and removing `"private": true`. `deplens` was free on npm on 2026-11-22; check again before publishing.
+- Portability extension points, each small and kept at the edge: `--base-lockfile <path>` for CI without git history, detecting the CI platform to fill in `--base`, and output formats other platforms display natively.
 
 ## Non-goals
 
-- **Known vulnerabilities.** `npm audit` covers those. Recommend running it alongside deplens.
-- **Running packages.** deplens never executes dependency code.
-- **Risk scores or verdicts.** It flags things for a human to look at, with the evidence.
+- Running packages: deplens reads `package.json` and never executes anything.
+- Judging code in a package's normal files (see "Later").
+- Known vulnerabilities: `npm audit` covers those.
 
 ## Risks
 
-- **Too many false alarms** is the main threat to adoption. Mitigated by diff mode, low severity for common signals, and measuring noise before release.
+- **The registry is fixed.** New disguised packages would stop, but old versions and private registries keep the check relevant, and it costs almost nothing to run.
+- **npm 12 becomes the default.** Unapproved hidden scripts are then blocked by npm itself, and the check's value concentrates on approved packages, which is where an attacker who needs install-time access would aim. The README should say this plainly.
+- **It almost never fires.** That's what a safety net does. Reporting what was verified keeps it from looking idle.
+- **Large tarballs.** Platform binaries can put `package.json` beyond the 5 MB cap. They're skipped and listed, and the cap can be raised.
+- **Load on the registry.** Diff mode keeps requests to the changed packages, and the client keeps its cap on concurrent requests.
 - **Lockfile quirks** (workspaces, links, aliases). Mitigated by testing against real lockfiles.
-- **Bursts of near-identical findings.** One event can flag many packages at once. Two real cases so far: an organisation switching its publishing account (21 `low` DL005 findings on deplens's own lockfile, removed by DL005's 90-day window, though the same burst still happens during those 90 days), and a fresh release of a package that ships per-platform sub-packages (27 DL004 findings from one release). Diff mode limits both to the pull request that brings them in. Measure them in the noise evaluation before deciding whether the report should group findings from the same release or publisher.
-- **Overstating what's caught.** No signal catches every attack: provenance can come from a hijacked pipeline, and stolen accounts publish as their owners. Mitigated by a README that says which attack shapes each signal does and doesn't catch, backed by the attack-shape fixtures.
-- **Overlap with package-manager cooldowns.** npm and pnpm can now refuse very new versions themselves. deplens still adds value by explaining the finding and by enforcing it in CI regardless of each developer's local settings, and DL004's fix text recommends turning the setting on.
-- **Package name.** `deplens` was free on npm on 2026-11-22. Check again before publishing, and fall back to `@seag11/deplens` if it has been taken.
+
+## Decisions
+
+Made in December 2026, when deplens narrowed its focus:
+
+1. **DL003–DL006 are retired.** DL001 and DL002 stay alongside the two new core checks. Retired IDs are never reused. The separate project to build a popular-package list for DL003 is no longer needed.
+2. **DL008 is `medium`.**
+3. **The write-up lives in `docs/`,** versioned with the code and linked from the README. It can be republished elsewhere later.

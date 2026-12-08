@@ -9,7 +9,7 @@
 # job. Pin it to a reviewed commit: uses: seag11/deplens@<commit-sha>
 
 name: deplens
-description: Flag npm supply chain risks that npm audit misses, with an explanation for every finding
+description: Make sure the npm install scripts you approve are the ones that run
 author: seag11
 branding:
   icon: shield
@@ -19,8 +19,8 @@ inputs:
   fail-on:
     description: >
       Fail the step if any finding is at least this severe: low, medium or high.
-      medium (the default) also fails on versions published in the last 3 days,
-      which works as a cooldown for new releases.
+      medium (the default) also fails on medium findings, such as a dependency
+      installed from a git repository.
     default: medium
   working-directory:
     description: Folder containing package-lock.json or npm-shrinkwrap.json, relative to the repository root.

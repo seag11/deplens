@@ -1,10 +1,12 @@
 # deplens
 
-Flag npm supply chain risks that `npm audit` misses, with an explanation for every finding.
+Make sure the npm install scripts you approve are the ones that run.
 
-`npm audit` reports versions with a published security advisory. A malicious version published an hour ago has no advisory yet, so it passes. deplens looks at how each dependency in your lockfile is installed, where it comes from and how it was published. Each finding says what it saw, why that matters, and what to do about it.
+Every npm package describes itself twice: in the registry's metadata, which the npm website, review tools and install-script approval prompts read, and in the `package.json` inside its published tarball, which is part of what actually runs. The registry checks that the two agree on the package's name and version, and nothing else. A package can show a familiar install script, or none, in its metadata and ship a different one in its tarball. Reviewers approve what they see, and `npm ci` runs what's in the tarball.
 
-**Status: early.** deplens reads `package-lock.json` (lockfileVersion 2 and 3), checks it offline, checks registry metadata for each package, can check only what changed since a git ref, accepts known findings through `.deplens.json`, and runs in CI as a GitHub Action. The typosquat check is waiting on a list of popular packages; see [PLAN.md](PLAN.md).
+deplens checks the dependencies a change brings in: what runs when they're installed, and where they come from. Each finding says what it saw, why that matters, and what to do about it.
+
+**Status: early, and being refocused.** deplens reads `package-lock.json` (lockfileVersion 2 and 3), flags install scripts (DL001) and unusual package sources (DL002), can check only what changed since a git ref, accepts known findings through `.deplens.json`, and runs in CI as a GitHub Action. The core check, comparing each package's tarball with its registry metadata (DL007 and DL008), is being built next; see [PLAN.md](PLAN.md).
 
 ## Usage
 
@@ -31,7 +33,7 @@ DL001 install-script
           was published 5 hours ago
           via my-app > other-lib@3.0.0 > some-lib@1.4.2
 
-DL004 recent-release
+DL002 unusual-source
   ...
 ```
 
@@ -41,21 +43,23 @@ DL004 recent-release
 | `--base <git-ref>` | Check only packages that are new or changed since the current branch split from this ref, such as `origin/main` or a commit SHA. The base lockfile is read with git, so `dir` must be in a repository |
 | `--fail-on <severity>` | Exit with code 1 if any finding is at least `low`, `medium` or `high` (default: `high`) |
 | `--registry <url>` | A registry packages may come from. Repeat for several. Default: the public npm registry |
-| `--offline` | Don't contact the registry. The checks that need registry metadata are skipped, and the report says so |
+| `--offline` | Don't contact the registry. Checks that need registry metadata are skipped, and the report says so |
 | `--json` | Print the report as JSON |
 | `--markdown-file <path>` | Also write the report as Markdown to this file, for a CI job summary (such as `$GITHUB_STEP_SUMMARY`) or a pull request comment. Text that comes from packages or the registry is escaped, so a crafted package name or script can't add links, images or HTML to the page. Very long values are shortened and the report stays under 1 MiB, GitHub's limit for a job summary; anything left out is counted and listed in the normal output |
 
 Exit codes: `0` nothing at or above `--fail-on`, `1` at least one finding at or above it, `2` an error.
 
-**Which threshold?** The default, `high`, fails only on the strongest signals. For pull requests, `--fail-on medium` is recommended: it also fails on versions published in the last 3 days, which works as a cooldown and is the only check that catches a payload hidden in a package's library code.
+**Which threshold?** The default, `high`, fails on an install script that's new in a version or on a version only days old, and on packages downloaded over plain http, from an unknown host or without an integrity hash. For pull requests, `--fail-on medium` is recommended: it also fails on dependencies installed from a git repository.
+
+**Settings that work alongside deplens.** Turn on your package manager's minimum release age (`min-release-age` in npm's `.npmrc`, in days; `minimumReleaseAge` in pnpm, in minutes), so brand-new versions wait a few days before they're installed. On npm 12, keep install-script approvals pinned to versions (the default), and review each approval rather than approving everything pending at once.
 
 **Pull requests: use `--base`.** Comparing against the target branch means a pull request is judged only on the dependencies it adds or changes, not on everything already in the tree. It also keeps registry requests to a handful. A package counts as changed when its version is new, or when the same version now comes from a different source or with a different integrity hash.
 
 Like a pull request diff, `--base` compares against the point where the current branch split from the ref (the merge base), not the ref's latest commit. If the target branch has moved on since, its newer changes aren't blamed on your branch. In CI the base branch must be fetched with its history, which shallow clones leave out: use `fetch-depth: 0` in GitHub Actions, `GIT_DEPTH: 0` in GitLab CI, or `clone: depth: full` in Bitbucket Pipelines.
 
-**Output is safe to display.** Package names, scripts and publisher names come from lockfiles and the registry, which other people control. Every output format shows control characters (such as terminal escape sequences and carriage returns) and invisible characters (such as right-to-left overrides) as visible escapes like `\u{1B}`, so a crafted value can't hide a line, fake a result or reorder text in your terminal, CI log or job summary.
+**Output is safe to display.** Package names and scripts come from lockfiles and the registry, which other people control. Every output format shows control characters (such as terminal escape sequences and carriage returns) and invisible characters (such as right-to-left overrides) as visible escapes like `\u{1B}`, so a crafted value can't hide a line, fake a result or reorder text in your terminal, CI log or job summary.
 
-Online, deplens downloads each package's full registry metadata (up to a few megabytes for packages with long histories), 8 requests at a time. If some metadata can't be fetched, those packages are still checked offline and the report lists them.
+Online, deplens downloads each changed package's registry metadata (up to a few megabytes for packages with long histories), 8 requests at a time. If some metadata can't be fetched, those packages are still checked offline and the report lists them.
 
 ## Running in CI
 
@@ -86,7 +90,7 @@ On a pull request, the Action checks only the packages the pull request adds or 
 
 | Input | Default | Meaning |
 |---|---|---|
-| `fail-on` | `medium` | Fail the step if any finding is at least `low`, `medium` or `high`. `medium` also enforces the 3-day cooldown for new releases |
+| `fail-on` | `medium` | Fail the step if any finding is at least `low`, `medium` or `high` |
 | `working-directory` | `.` | Folder containing the lockfile, for monorepos |
 | `base` | the pull request's base commit | What to compare against. Outside pull requests, a full scan |
 | `registries` | the public npm registry | Registries packages may come from, one URL per line |
@@ -119,25 +123,25 @@ Accepted findings don't count towards the summary or the exit code, but every re
 ignored  DL002 internal-lib@1.0.0: Our own git-hosted package
 ```
 
-**Pin a version when the risk is about a release.** An ignore without `version` also covers every future version. For DL001, DL004, DL005 and DL006 that would hide a future compromised release, the very thing those checks look for, so give the version you reviewed. Leaving `version` out suits findings about where a package comes from (DL002) or its name (DL003).
+**Pin a version when the risk is about a release.** An ignore without `version` also covers every future version. For DL001 that would hide a future compromised release, the very thing it looks for, so give the version you reviewed. Leaving `version` out suits findings about where a package comes from (DL002).
 
 An entry matches on the rule ID, the package's real name (for an `npm:` alias, the aliased package) and, if given, the exact version. All are exact, case-sensitive matches. Mistakes never hide a finding, they only fail to accept one, and deplens points them out:
 
 - **The file is checked strictly.** An unknown key, an unknown rule ID, a missing reason or a version range such as `^3.1.0` stops the run with exit code `2`. A range would cover future releases, which is what pinning prevents; to accept every version, leave `version` out.
 - **Entries that match nothing are reported.** If no package in the lockfile has the entry's name (and version), a note says so. That catches a misspelt name or version, and entries left behind after a package is upgraded or removed. The check covers the whole lockfile, so it works with `--base` too.
 
-## Signals
-
-No single signal catches every attack, so deplens checks several. Most large npm compromises came from an attacker gaining publishing access to a trusted package (a phished maintainer, a stolen token, or a hijacked CI workflow) and publishing a fresh version, often with an install script added. The test suite includes a scenario for each of these attack shapes, recording what is caught at each threshold.
+## Checks
 
 | ID | Name | Needs | Severity |
 |---|---|---|---|
 | DL001 | install-script | lockfile; registry to escalate | low, or high when the script is new or the version is fresh |
 | DL002 | unusual-source | lockfile | medium or high |
-| DL003 | typosquat | a list of popular packages | high |
-| DL004 | recent-release | registry | medium |
-| DL005 | new-publisher | registry | low |
-| DL006 | provenance-dropped | registry | high |
+| DL007 | hidden-install-script | registry and tarball | high (in progress) |
+| DL008 | manifest-mismatch | registry and tarball | medium (in progress) |
+
+The test suite includes a scenario for each attack shape deplens is meant to catch, recording what is caught at each threshold, and also the shapes it doesn't catch yet.
+
+DL003 to DL006 (typosquats, recent releases, new publishers and dropped provenance) were retired in December 2026, when deplens narrowed its focus. Their IDs won't be reused.
 
 ### DL001 install-script
 
@@ -147,6 +151,8 @@ With registry metadata, the finding shows the script itself, and is `high` when:
 
 - **the script is new**: the version published just before had none. Self-spreading attacks republish a victim's other packages with a script added, and legitimate packages rarely add one.
 - **the version is fresh**: published less than 3 days ago, so a malicious script hasn't had time to be noticed.
+
+**What it doesn't catch yet:** an install script hidden from the registry metadata. npm builds the lockfile from that metadata, so a hidden script never shows up in it. That's what DL007 is for.
 
 ### DL002 unusual-source
 
@@ -161,31 +167,9 @@ The package doesn't come from a trusted registry with an integrity hash:
 
 Local folders and tarballs (`file:`) are part of your project, so they aren't flagged. If you use a private registry, pass it with `--registry`.
 
-### DL003 typosquat
+### DL007 hidden-install-script and DL008 manifest-mismatch (in progress)
 
-The name is the same as a popular package's apart from separators (`some-lib` and `somelib`), or one or two typos away from it (two only for names longer than 8 characters). Names under 4 characters, and packages that are popular themselves, are never flagged.
-
-**Off by default for now:** the check needs a bundled list of popular packages, which isn't built yet.
-
-### DL004 recent-release
-
-The version was published less than 3 days ago. Compromised versions are usually found and pulled within hours to days, so waiting a few days avoids most of them, including those whose payload is in the library code where no other check can see it. This is the check that `--fail-on medium` turns into a cooldown.
-
-To wait automatically everywhere, also set a minimum release age in your package manager: `min-release-age` (in days) in npm's `.npmrc`, or `minimumReleaseAge` (in minutes) in pnpm.
-
-### DL005 new-publisher
-
-The version was published in the last 90 days by an npm account that never published an earlier version. That can mean the package changed hands, which is how some attacks begin. It is `low` because projects also change publishers for ordinary reasons, such as a new maintainer or a move to an organisation account. Versions published through trusted publishing (by the project's CI) never count as a new publisher.
-
-Older versions aren't flagged: a release that has been public for months without being pulled has had time to be scrutinised, and flagging it would mostly repeat ordinary maintainer changes from long ago.
-
-**What it doesn't catch:** stolen accounts and tokens publish as the real maintainer, so they look like any other release here. DL001, DL004 and DL006 cover those.
-
-### DL006 provenance-dropped
-
-The version published before this one had a provenance attestation (a signed record of the CI workflow that built it), and this one doesn't. A release published with a stolen token can't produce the project's attestation, so a gap is a strong sign of a release that didn't come from the project's CI.
-
-**What it doesn't catch:** an attacker who hijacks the project's own CI workflow publishes with valid provenance. Provenance shows where a version was built, not that it is safe.
+For each new or changed dependency, deplens will download the tarball, read its `package.json` and compare it with the registry metadata. DL007 reports an install script that differs between the two, and says whether your project has approved that package's scripts: an approval is given for what the registry showed, not for what the tarball runs. DL008 reports dependencies or executables the tarball declares but the registry hides. See [PLAN.md](PLAN.md) for the design and the measurements behind it.
 
 ## Portability
 
@@ -218,7 +202,6 @@ src/
   source.ts         where a package was downloaded from
   packument.ts      registry metadata → the few fields the rules read
   registry.ts       the RegistryClient interface and its HTTP implementation
-  edit-distance.ts  name similarity, for the typosquat check
   rules/            one file per rule, listed in rules/index.ts
   analyze.ts        fetches metadata, runs the rules, orders the findings
   report/           output formats: text.ts, json.ts, markdown.ts; summary.ts for what they share;
