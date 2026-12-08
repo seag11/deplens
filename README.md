@@ -6,7 +6,9 @@ Every npm package describes itself twice: in the registry's metadata, which the 
 
 deplens checks the dependencies a change brings in: what runs when they're installed, and where they come from. Each finding says what it saw, why that matters, and what to do about it.
 
-**Status: early, and being refocused.** deplens reads `package-lock.json` (lockfileVersion 2 and 3), reads the `package.json` inside each changed dependency's tarball, flags install scripts (DL001, using the tarball's real scripts) and unusual package sources (DL002), can check only what changed since a git ref, accepts known findings through `.deplens.json`, and runs in CI as a GitHub Action. The core check, comparing each tarball with its registry metadata to name a disguised package (DL007 and DL008), is being built next; see [PLAN.md](PLAN.md).
+**Status: early.** deplens reads `package-lock.json` (lockfileVersion 2 and 3), compares the `package.json` inside each changed dependency's tarball with its registry metadata (DL007, DL008), flags install scripts (DL001) and unusual package sources (DL002), reads npm 12's install-script approvals, can check only what changed since a git ref, accepts known findings through `.deplens.json`, and runs in CI as a GitHub Action. Measurements and a release are next; see [PLAN.md](PLAN.md).
+
+**Why the comparison matters.** We reproduced this locally with npm 10 and 11: for a package whose registry metadata and tarball declare different install scripts, `npm install` runs the registry's script and `npm ci` runs the tarball's. Reviewers, approval prompts and tools that read the registry see the first; CI runs the second. `npm run check:npm` repeats the experiment against your own npm.
 
 ## Usage
 
@@ -138,8 +140,8 @@ An entry matches on the rule ID, the package's real name (for an `npm:` alias, t
 |---|---|---|---|
 | DL001 | install-script | lockfile; registry to escalate | low, or high when the script is new or the version is fresh |
 | DL002 | unusual-source | lockfile | medium or high |
-| DL007 | hidden-install-script | registry and tarball | high (in progress) |
-| DL008 | manifest-mismatch | registry and tarball | medium (in progress) |
+| DL007 | hidden-install-script | registry and tarball | high |
+| DL008 | manifest-mismatch | registry and tarball | medium |
 
 The test suite includes a scenario for each attack shape deplens is meant to catch, recording what is caught at each threshold, and also the shapes it doesn't catch yet.
 
@@ -154,7 +156,7 @@ Online, deplens reads the install scripts from the package's tarball, because th
 - **the script is new**: the version published just before had none. Self-spreading attacks republish a victim's other packages with a script added, and legitimate packages rarely add one.
 - **the version is fresh**: published less than 3 days ago, so a malicious script hasn't had time to be noticed.
 
-**Offline,** only the lockfile is available, so a script hidden from the registry metadata can't be seen. Run online to catch it. DL007 (in progress) will also name the disguise itself.
+**Offline,** only the lockfile is available, so a script hidden from the registry metadata can't be seen. Run online to catch it; DL007 then also names the disguise itself.
 
 ### DL002 unusual-source
 
@@ -169,9 +171,23 @@ The package doesn't come from a trusted registry with an integrity hash:
 
 Local folders and tarballs (`file:`) are part of your project, so they aren't flagged. If you use a private registry, pass it with `--registry`.
 
-### DL007 hidden-install-script and DL008 manifest-mismatch (in progress)
+### DL007 hidden-install-script
 
-For each new or changed dependency, deplens will download the tarball, read its `package.json` and compare it with the registry metadata. DL007 reports an install script that differs between the two, and says whether your project has approved that package's scripts: an approval is given for what the registry showed, not for what the tarball runs. DL008 reports dependencies or executables the tarball declares but the registry hides. See [PLAN.md](PLAN.md) for the design and the measurements behind it.
+The version's tarball declares different install scripts from its registry metadata: a script only in the tarball, a script only in the registry, or the same script with a different command. Always `high`, because `npm install` and `npm ci` then run different code, and a legitimate package has no reason to publish that way.
+
+```
+HIGH    native-addon@3.2.0
+        Approved in allowScripts, but the tarball runs install "node setup.js" where
+        the registry shows "node-gyp rebuild"
+```
+
+If your project uses npm 12's `allowScripts`, deplens reads it from your `package.json` and says whether the package is approved. An approved package is the most urgent case: the approval was given for the script the registry showed, and `npm ci` runs the tarball's. That's also the one case no other check here can see. An approved native addon with a familiar build script looks normal from outside, so DL001 rates it `low`; only the comparison exposes the difference.
+
+### DL008 manifest-mismatch
+
+The version's tarball declares something its registry metadata hides: a different name or version, a dependency, or an executable (which npm links into `node_modules/.bin`, where it can shadow a command). `medium`: no client installs a hidden dependency today, but a package whose description doesn't match its contents is a warning sign. Things the registry shows and the tarball lacks aren't flagged, since every client installs dependencies from the registry's list.
+
+**Harmless differences are allowed for.** Across 1,278 real packages, registry metadata and tarballs agreed in every case once these were normalised, so a finding is worth a look: `bin` written as a string, an object or with `./`; the `node-gyp rebuild` install script npm adds for native addons; optional dependencies that older publishing tools copied into `dependencies`; one dependency listed in two fields with different ranges; executables declared through `directories.bin`; and a byte-order mark at the start of `package.json`. A full scan of a 338-package project with the finished checks reported no DL007 or DL008 findings.
 
 ## Portability
 
@@ -185,13 +201,14 @@ deplens is meant to work wherever npm and git do, not only on one hosting servic
 
 ```sh
 npm ci --ignore-scripts
-npm run check    # type-check and run the tests
-npm run build    # compile to dist/
+npm run check       # type-check and run the tests
+npm run check:npm   # check npm's install/ci behaviour with a local registry (runs npm; a few seconds)
+npm run build       # compile to dist/
 ```
 
 The tests run the TypeScript sources directly with Node's built-in type stripping, and never touch the network: the registry client is replaced by a fake, and the clock by a fixed date.
 
-The code is organised around one rule: rules are pure functions. The CLI reads the lockfile, `analyze()` parses it, fetches registry metadata through a `RegistryClient` and runs each rule on each package, and the reporters format the result. No rule touches the network, the file system or the clock, so each one is tested with plain objects. A test (`test/architecture.test.ts`) enforces this: it follows every import from `src/rules/`, `src/report/` and the tarball readers (`tar.ts`, `manifest.ts`), transitively, and fails if any of that code can reach the network, the file system, the clock or the process.
+The code is organised around one rule: rules are pure functions. The CLI reads the lockfile, `analyze()` parses it, fetches registry metadata through a `RegistryClient` and runs each rule on each package, and the reporters format the result. No rule touches the network, the file system or the clock, so each one is tested with plain objects. A test (`test/architecture.test.ts`) enforces this: it follows every import from `src/rules/`, `src/report/` and the pure modules (`tar.ts`, `manifest.ts`, `compare.ts`, `approvals.ts`), transitively, and fails if any of that code can reach the network, the file system, the clock or the process.
 
 ```
 src/
@@ -203,8 +220,10 @@ src/
   git.ts            reads the base lockfile from git history
   source.ts         where a package was downloaded from
   packument.ts      registry metadata → the few fields the rules read
-  manifest.ts       a tarball's package.json → the fields the rules read
+  manifest.ts       a tarball's package.json (and the registry's copy) → the fields the rules read
   tar.ts            streaming tar reader that finds a tarball's package.json
+  compare.ts        registry metadata vs tarball: what the tarball adds or changes
+  approvals.ts      npm 12's allowScripts approvals from the project's package.json
   registry.ts       the RegistryClient interface and its HTTP implementation
   rules/            one file per rule, listed in rules/index.ts
   analyze.ts        fetches metadata, runs the rules, orders the findings

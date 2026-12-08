@@ -73,10 +73,10 @@ Researched and measured before choosing (December 2026).
 
 | ID | Check | Status | Severity |
 |---|---|---|---|
-| DL001 | `install-script` | Built. Will read the tarball's scripts when online | low; high when the script is new or the version is fresh |
+| DL001 | `install-script` | Built. Reads the tarball's scripts when online | low; high when the script is new or the version is fresh |
 | DL002 | `unusual-source` | Built | medium for git; high for http, another host or no integrity hash |
-| DL007 | `hidden-install-script` | Milestone 3 | high |
-| DL008 | `manifest-mismatch` | Milestone 3 | medium |
+| DL007 | `hidden-install-script` | Built | high |
+| DL008 | `manifest-mismatch` | Built | medium |
 
 DL003 `typosquat`, DL004 `recent-release`, DL005 `new-publisher` and DL006 `provenance-dropped` were retired in milestone 1 of the re-scope. Retired IDs are never reused.
 
@@ -126,9 +126,10 @@ src/
   packument.ts      registry metadata → the few fields rules read, plus pure queries
   registry.ts       RegistryClient interface + HTTP implementation (the only network I/O)
                     + tarballManifest(url): stream the tarball, stop after package.json   (milestone 2)
-  tar.ts            streaming tar reader: finds the top-level package.json, pure          (milestone 2)
-  manifest.ts       normalisation and comparison of registry vs tarball manifests, pure   (milestone 3)
-  approvals.ts      reads allowScripts from the project's package.json, pure              (milestone 3)
+  tar.ts            streaming tar reader: finds the top-level package.json, pure
+  manifest.ts       reads manifests (tarball and registry) with shared functions, pure
+  compare.ts        registry metadata vs tarball, with the normalisation rules, pure
+  approvals.ts      reads allowScripts from the project's package.json, pure
   json.ts           helpers for reading untrusted JSON
   rules/            one file per rule, plus index.ts listing them; recency.ts is shared
   analyze.ts        parse → (diff) → fetch metadata and tarball manifests → run rules → apply ignores
@@ -139,7 +140,7 @@ action.yml          the GitHub Action
 integrations/       the Action's script, and example GitLab CI and Bitbucket pipelines
 ```
 
-- **`RuleContext` has `tarballManifest`** (milestone 2): the tarball's `package.json` fields, undefined when offline or unreadable. It gains **`approved`** in milestone 3: whether `allowScripts` approves this package version.
+- **`RuleContext` has `tarballManifest`** (the tarball's `package.json` fields, undefined when offline or unreadable) and **`approved`** (whether `allowScripts` approves this package version; undefined when the project doesn't use it).
 - **Approvals are read from the scanned folder's `package.json`,** using npm 12's format (`"name@version": true`, or a name-only entry). A denial (`false`) or an absent entry means not approved. The CLI reads the file and the engine receives its text, so the engine stays free of I/O.
 - **Streaming with an early stop:** most tarballs are abandoned after a few kilobytes, about 0.3 MB on average in the measurements. A tarball whose `package.json` isn't within the first 5 MB is skipped and listed, never silently passed. Tarballs are read only for packages whose registry metadata was found, from the lockfile's `resolved` address (or the registry's, when the lockfile leaves it out). Decompression uses Node's zlib streams, because the web `DecompressionStream` reads the whole download first.
 - **No integrity check of its own:** registry tarballs can't change once published, and `npm ci` verifies the hash at install, so reading the same URL reads the same bytes.
@@ -198,7 +199,10 @@ Each one is a complete stopping point.
 2. **Tarball manifests (1–2 sessions). Done.** `tar.ts` (streaming tar reader: ustar prefixes, pax and GNU long names, large files skipped without buffering), `manifest.ts`, `registry.tarballManifest()` with a 5 MB cap, engine wiring, the "read from the tarballs of N packages" note and the "couldn't read" warning. Pulled forward from milestone 3: **DL001 reads the tarball's install scripts**, so it shows what `npm ci` runs and already catches a script the registry metadata hides (the 2023 proof-of-concept package, which the lockfile records as having no install script, is reported `high`).
    - Found while building: in Node, the web `DecompressionStream` pulls in the whole download before producing any output, which defeats stopping early. The reader uses Node's zlib streams instead, which apply back-pressure (9 of 123 chunks of a 2 MB tarball read).
    - Measured: a full online scan of a 338-package project took 15 s; 318 tarballs read, 3 `low` findings, no false positives. The 20 unread were one package family's platform binaries, which put `package.json` after a binary over 5 MB; they're listed in a warning, not passed silently. Evaluate in milestone 4 whether a larger cap, or a cap that adapts to the package, is worth the bandwidth.
-3. **The checks (1–2 sessions).** `manifest.ts` gains dependencies, `bin` and the normalisation rules; `approvals.ts`; DL007; DL008; the attack-shape tests and the local-registry reproduction.
+3. **The checks (1–2 sessions). Done.** `manifest.ts` reads dependencies and executables for both sides with shared functions; `compare.ts` holds the comparison and the normalisation rules; `approvals.ts` reads `allowScripts`; DL007 and DL008; the CLI passes the project's `package.json`; the attack-shape scenarios, including the main case (an approved native addon whose tarball runs a dropper while the registry shows its familiar build script: DL001 rates it `low`, DL007 `high`).
+   - **npm's behaviour, reproduced:** a local registry on 127.0.0.1 serving a mismatched package showed `npm install` running the registry's script and `npm ci` the tarball's, on npm 11.12 and npm 10.9. It's kept as `npm run check:npm` and runs in CI on every Node line, so a change in npm shows up as a failing check.
+   - **Measured with the real implementation:** the 2023 proof-of-concept package raises DL001 and DL007 (`high`) and DL008 (wrong name and version, hidden dependency); a full scan of a 338-package project compared 318 tarballs with no DL007 or DL008 findings.
+   - Warnings about unreadable tarballs are grouped by reason, so a family of large platform binaries reads as one sentence.
 4. **Evaluation (1 session).** The measurements above, in the README.
 5. **Release (1 session).** A write-up in `docs/` explaining the gap, the npm 12 approval angle and the measurements, linked from the README; `SECURITY.md`; a tagged GitHub release. Then run it on the Bitbucket production app.
 
