@@ -4,7 +4,7 @@ Flag npm supply chain risks that `npm audit` misses, with an explanation for eve
 
 `npm audit` reports versions with a published security advisory. A malicious version published an hour ago has no advisory yet, so it passes. deplens looks at how each dependency in your lockfile is installed, where it comes from and how it was published. Each finding says what it saw, why that matters, and what to do about it.
 
-**Status: early.** deplens reads `package-lock.json` (lockfileVersion 2 and 3), checks it offline, checks registry metadata for each package, and can check only what changed since a git ref, and accepts known findings through `.deplens.json`. A GitHub Action comes next, and the typosquat check is waiting on a list of popular packages; see [PLAN.md](PLAN.md).
+**Status: early.** deplens reads `package-lock.json` (lockfileVersion 2 and 3), checks it offline, checks registry metadata for each package, can check only what changed since a git ref, accepts known findings through `.deplens.json`, and runs in CI as a GitHub Action. The typosquat check is waiting on a list of popular packages; see [PLAN.md](PLAN.md).
 
 ## Usage
 
@@ -56,6 +56,49 @@ Like a pull request diff, `--base` compares against the point where the current 
 **Output is safe to display.** Package names, scripts and publisher names come from lockfiles and the registry, which other people control. Every output format shows control characters (such as terminal escape sequences and carriage returns) and invisible characters (such as right-to-left overrides) as visible escapes like `\u{1B}`, so a crafted value can't hide a line, fake a result or reorder text in your terminal, CI log or job summary.
 
 Online, deplens downloads each package's full registry metadata (up to a few megabytes for packages with long histories), 8 requests at a time. If some metadata can't be fetched, those packages are still checked offline and the report lists them.
+
+## Running in CI
+
+### GitHub Actions
+
+```yaml
+name: deplens
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  deplens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the history back to where the branch split off
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+      - uses: seag11/deplens@<reviewed-commit-sha>
+```
+
+On a pull request, the Action checks only the packages the pull request adds or changes, fails the job at `medium` or above, and writes the report to the job summary.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `fail-on` | `medium` | Fail the step if any finding is at least `low`, `medium` or `high`. `medium` also enforces the 3-day cooldown for new releases |
+| `working-directory` | `.` | Folder containing the lockfile, for monorepos |
+| `base` | the pull request's base commit | What to compare against. Outside pull requests, a full scan |
+| `registries` | the public npm registry | Registries packages may come from, one URL per line |
+| `offline` | `false` | `true` skips the checks that need registry metadata |
+
+- **Pin the Action to a commit SHA you have reviewed,** as with any Action. It runs deplens from that commit's source, so the pinned commit is exactly the code that runs.
+- **It uses the job's own Node.js** (22.18 or later) and doesn't install one, because that would change the Node version for every later step in your job. If Node is missing or too old, it stops with a clear error; add `actions/setup-node` before it, as above.
+- **Untrusted text stays inert:** inputs reach the script only as environment variables, never written into it, and the scan's output is printed inside GitHub's `::stop-commands::` block, so no package name or script in the log can act as a workflow command.
+
+### GitLab CI and Bitbucket Pipelines
+
+Example pipelines are in [`integrations/gitlab-ci.yml`](integrations/gitlab-ci.yml) and [`integrations/bitbucket-pipelines.yml`](integrations/bitbucket-pipelines.yml). They clone deplens at a pinned commit, run it against the merge request's or pull request's base, and keep the Markdown report as a build artifact. **They are untested**, written from each platform's documentation; reports of what works are welcome.
 
 ## Accepting findings
 
@@ -150,7 +193,7 @@ deplens is meant to work wherever npm and git do, not only on one hosting servic
 
 - **The analysis engine** (`analyze()`) works on lockfile text. It doesn't use git and doesn't know which CI runs it.
 - **The CLI** uses only the plain `git` command, for `--base`. It works with any git host (GitHub, GitLab, Bitbucket, self-hosted) and any CI that can run Node.js.
-- **Platform integrations stay thin.** The GitHub Action (planned) only maps a pull request to `--base` and displays the report. Support for another platform should be the same size: a documented pipeline step, and perhaps an output format that platform displays natively. The engine and the rules never need to change.
+- **Platform integrations stay thin.** The GitHub Action ([`action.yml`](action.yml) and [`integrations/github/run.sh`](integrations/github/run.sh)) only maps a pull request to `--base`, writes the report to the job summary and protects the log. Support for another platform should be the same size: a documented pipeline step, and perhaps an output format that platform displays natively. The engine and the rules never need to change.
 
 ## Development
 
@@ -182,6 +225,8 @@ src/
                     printable.ts, which makes untrusted text safe to display
   cli.ts            arguments, files, exit codes (the only module that reads or writes files)
   bin.ts            the executable
+action.yml          the GitHub Action
+integrations/       the Action's script, and example GitLab CI and Bitbucket pipelines
 ```
 
 ## License
