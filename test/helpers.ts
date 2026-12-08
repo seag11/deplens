@@ -1,7 +1,8 @@
 /** Builders that keep tests short: each test spells out only what it checks. */
 
 import type { Packument, VersionInfo } from "../src/packument.ts";
-import type { RegistryClient } from "../src/registry.ts";
+import type { InstallScripts } from "../src/manifest.ts";
+import type { RegistryClient, TarballRead } from "../src/registry.ts";
 import type { PackageNode, RuleContext } from "../src/types.ts";
 
 /** The fixed "now" for every test that involves release ages. */
@@ -41,6 +42,7 @@ export function pkg(overrides: Partial<PackageNode> = {}): PackageNode {
 export const defaultContext: RuleContext = {
   now: NOW,
   packument: undefined,
+  tarballManifest: undefined,
   registryHosts: new Set(["registry.npmjs.org"]),
 };
 
@@ -54,6 +56,7 @@ export function version(version: string, overrides: Partial<VersionInfo> = {}): 
     publishedAt: daysAgo(30),
     installScripts: {},
     buildsNativeAddon: false,
+    tarballUrl: undefined,
     ...overrides,
   };
 }
@@ -70,21 +73,60 @@ export function withPackument(packument: Packument): RuleContext {
 }
 
 /**
- * A RegistryClient that serves packuments from memory. Names listed in
- * `failing` reject, like a registry that can't be reached; unknown names
- * resolve to undefined, like a 404. Every request is recorded.
+ * A RegistryClient that serves packuments and tarballs from memory. Every
+ * request is recorded.
+ *
+ * - Packuments: names listed in `failing` reject, like a registry that can't
+ *   be reached; unknown names resolve to undefined, like a 404.
+ * - Tarballs: by default a tarball's package.json matches the registry
+ *   metadata for that version, as almost every real one does. `tarballs`
+ *   overrides that per name@version, for a tarball that disagrees or can't
+ *   be read. A version the fake doesn't know is unreadable.
  */
-export function fakeRegistry(packuments: readonly Packument[], failing: readonly string[] = []) {
+export function fakeRegistry(
+  packuments: readonly Packument[],
+  failing: readonly string[] = [],
+  tarballs: Readonly<Record<string, TarballRead>> = {},
+) {
   const byName = new Map(packuments.map((p) => [p.name, p]));
   const requests: Array<{ name: string; registryUrl: string }> = [];
+  const tarballRequests: string[] = [];
   const client: RegistryClient = {
     async packument(name, registryUrl) {
       requests.push({ name, registryUrl });
       if (failing.includes(name)) throw new Error(`fake failure for ${name}`);
       return byName.get(name);
     },
+    async tarballManifest(url) {
+      tarballRequests.push(url);
+      const { name, version } = parseTarballUrl(url);
+      const override = tarballs[`${name}@${version}`];
+      if (override !== undefined) return override;
+      const info = byName.get(name)?.versions.find((v) => v.version === version);
+      if (info === undefined) return { unreadable: "not in the fake registry" };
+      return { manifest: { name, version, installScripts: info.installScripts }, bytesRead: 0 };
+    },
   };
-  return { client, requests };
+  return { client, requests, tarballRequests };
+}
+
+/** A tarball whose package.json declares the given install scripts. */
+export function tarballWith(name: string, version: string, installScripts: InstallScripts): TarballRead {
+  return { manifest: { name, version, installScripts }, bytesRead: 0 };
+}
+
+/**
+ * The name and version in a registry tarball URL such as
+ * `https://registry.npmjs.org/@scope/pkg/-/pkg-1.0.0.tgz`. Any path before
+ * the package name (as private registries have) is ignored.
+ */
+function parseTarballUrl(url: string): { name: string; version: string } {
+  const [before = "", file = ""] = decodeURIComponent(new URL(url).pathname).split("/-/");
+  const segments = before.split("/").filter(Boolean);
+  const scoped = segments.at(-2)?.startsWith("@") ?? false;
+  const name = scoped ? segments.slice(-2).join("/") : (segments.at(-1) ?? "");
+  const version = file.replace(/\.tgz$/, "").slice(name.split("/").at(-1)!.length + 1);
+  return { name, version };
 }
 
 /**

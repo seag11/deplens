@@ -1,14 +1,27 @@
 /**
- * Fetches package metadata from npm registries.
+ * Fetches package metadata and tarballs from npm registries.
  *
  * The engine depends only on the RegistryClient interface. HttpRegistryClient
  * is the real implementation; tests pass a fake that returns fixtures, so no
  * test touches the network.
  */
 
-import { parsePackument, type Packument } from "./packument.ts";
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { createGunzip } from "node:zlib";
 
-/** Something that can look up a package's registry metadata. */
+import { parseManifest, type Manifest } from "./manifest.ts";
+import { parsePackument, type Packument } from "./packument.ts";
+import { PackageJsonFinder } from "./tar.ts";
+
+/** The result of reading a tarball's package.json. */
+export type TarballRead =
+  /** The package.json was read; `bytesRead` is how much of the tarball was downloaded. */
+  | { readonly manifest: Manifest; readonly bytesRead: number }
+  /** It couldn't be read, for an expected reason worth reporting (not a failure of the registry). */
+  | { readonly unreadable: string };
+
+/** Something that can look up a package's registry metadata and read its tarball. */
 export interface RegistryClient {
   /**
    * Fetches the packument for `name` from the registry at `registryUrl`.
@@ -17,6 +30,14 @@ export interface RegistryClient {
    * @throws RegistryError if the registry can't be reached or answers with an error.
    */
   packument(name: string, registryUrl: string): Promise<Packument | undefined>;
+
+  /**
+   * Reads the package.json inside the tarball at `tarballUrl`, downloading
+   * only as much of the tarball as that takes.
+   *
+   * @throws RegistryError if the registry can't be reached or answers with an error.
+   */
+  tarballManifest(tarballUrl: string): Promise<TarballRead>;
 }
 
 /** A registry request failed. */
@@ -33,6 +54,12 @@ export interface HttpRegistryOptions {
   readonly timeoutMs?: number;
   /** Wait before the single retry when the registry gives no Retry-After. Defaults to 1 second. */
   readonly retryDelayMs?: number;
+  /**
+   * Most compressed bytes downloaded from one tarball while looking for its
+   * package.json. Defaults to 5 MB; past that the tarball is reported as
+   * unreadable rather than downloaded in full.
+   */
+  readonly maxTarballBytes?: number;
 }
 
 /** Longest Retry-After deplens honours, so a misbehaving server can't stall a scan. */
@@ -48,45 +75,111 @@ export class HttpRegistryClient implements RegistryClient {
   readonly #limit: Limiter;
   readonly #timeoutMs: number;
   readonly #retryDelayMs: number;
+  readonly #maxTarballBytes: number;
 
   constructor(options: HttpRegistryOptions = {}) {
     this.#fetch = options.fetch ?? fetch;
     this.#limit = createLimiter(options.concurrency ?? 8);
     this.#timeoutMs = options.timeoutMs ?? 30_000;
     this.#retryDelayMs = options.retryDelayMs ?? 1_000;
+    this.#maxTarballBytes = options.maxTarballBytes ?? 5_000_000;
   }
 
   packument(name: string, registryUrl: string): Promise<Packument | undefined> {
     const url = packumentUrl(name, registryUrl);
-    return this.#limit(() => this.#get(url));
+    return this.#limit(async () => {
+      const response = await this.#fetchWithRetry(url);
+      if (response.status === 404) return undefined;
+      if (!response.ok) throw new RegistryError(`${url} answered HTTP ${response.status}`);
+
+      let json: unknown;
+      try {
+        json = await response.json();
+      } catch (error) {
+        throw new RegistryError(`${url} didn't return valid JSON: ${(error as Error).message}`);
+      }
+      const packument = parsePackument(json);
+      if (packument === undefined) throw new RegistryError(`${url} didn't return package metadata`);
+      return packument;
+    });
   }
 
-  async #get(url: string): Promise<Packument | undefined> {
-    let response = await this.#request(url);
-    if (response.status === 429 || response.status >= 500) {
-      await sleep(retryDelay(response, this.#retryDelayMs));
-      response = await this.#request(url);
-    }
+  tarballManifest(tarballUrl: string): Promise<TarballRead> {
+    return this.#limit(() => this.#readTarball(tarballUrl));
+  }
 
-    if (response.status === 404) return undefined;
-    if (!response.ok) throw new RegistryError(`${url} answered HTTP ${response.status}`);
+  /**
+   * Streams a tarball through gzip decompression into the tar reader, and
+   * stops downloading as soon as the package.json has been read.
+   *
+   * This uses Node's zlib streams, not the web DecompressionStream: in
+   * Node, DecompressionStream pulls in the whole download before producing
+   * its first output, which would defeat stopping early. Node streams apply
+   * back-pressure, so only a little more than the start of the tarball is
+   * downloaded (measured: 9 of 123 chunks of a 2 MB tarball).
+   */
+  async #readTarball(url: string): Promise<TarballRead> {
+    const stop = new AbortController();
+    const response = await this.#fetchWithRetry(url, stop.signal);
+    // A just-published version can take a few minutes to reach the
+    // registry's download servers.
+    if (response.status === 404) return { unreadable: "the registry has no tarball at this address yet (HTTP 404)" };
+    if (!response.ok || response.body === null) throw new RegistryError(`${url} answered HTTP ${response.status}`);
 
-    let json: unknown;
+    const maxBytes = this.#maxTarballBytes;
+    let bytesRead = 0;
+    // The DOM and Node type definitions describe the same web stream differently.
+    const source = Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>);
+    const gunzip = source.pipe(createGunzip());
+    source.on("data", (chunk: Uint8Array) => {
+      bytesRead += chunk.length;
+      if (bytesRead > maxBytes) source.destroy(new Error("size limit"));
+    });
+    // pipe() doesn't pass errors on, so a failed or cancelled download must
+    // end the decompression too, or the loop below would wait forever.
+    source.on("error", (error) => gunzip.destroy(error));
+
+    const finder = new PackageJsonFinder();
     try {
-      json = await response.json();
+      for await (const chunk of gunzip) {
+        const state = finder.push(chunk as Uint8Array);
+        if (state.status === "found") return manifestRead(state.text, bytesRead);
+        if (state.status === "not-found") return { unreadable: state.reason };
+      }
+      const state = finder.end();
+      if (state.status === "found") return manifestRead(state.text, bytesRead);
+      return { unreadable: state.status === "not-found" ? state.reason : "the archive ended early" };
     } catch (error) {
-      throw new RegistryError(`${url} didn't return valid JSON: ${(error as Error).message}`);
+      if (bytesRead > maxBytes) return { unreadable: `its package.json isn't within the first ${formatBytes(maxBytes)}` };
+      throw new RegistryError(`Couldn't read ${url}: ${(error as Error).message}`, { cause: error });
+    } finally {
+      // Stop the download; most of the tarball is never needed.
+      stop.abort();
+      source.destroy();
+      gunzip.destroy();
     }
-    const packument = parsePackument(json);
-    if (packument === undefined) throw new RegistryError(`${url} didn't return package metadata`);
-    return packument;
   }
 
-  async #request(url: string): Promise<Response> {
+  /**
+   * One request with a timeout, retried once after backing off when the
+   * registry is rate limiting (429) or briefly failing (5xx).
+   */
+  async #fetchWithRetry(url: string, signal?: AbortSignal): Promise<Response> {
+    let response = await this.#request(url, signal);
+    if (response.status === 429 || response.status >= 500) {
+      await response.body?.cancel().catch(() => {});
+      await sleep(retryDelay(response, this.#retryDelayMs));
+      response = await this.#request(url, signal);
+    }
+    return response;
+  }
+
+  async #request(url: string, signal?: AbortSignal): Promise<Response> {
+    const timeout = AbortSignal.timeout(this.#timeoutMs);
     try {
       return await this.#fetch(url, {
         headers: { accept: "application/json", "user-agent": "deplens" },
-        signal: AbortSignal.timeout(this.#timeoutMs),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
     } catch (error) {
       throw new RegistryError(`Couldn't reach ${url}: ${(error as Error).message}`, { cause: error });
@@ -114,6 +207,17 @@ function retryDelay(response: Response, fallbackMs: number): number {
   const header = response.headers.get("retry-after");
   const seconds = header === null ? Number.NaN : Number(header);
   return Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds * 1000, MAX_RETRY_DELAY_MS) : fallbackMs;
+}
+
+/** The result for a package.json that was found: parsed, or unreadable if it isn't valid JSON. */
+function manifestRead(text: string, bytesRead: number): TarballRead {
+  const manifest = parseManifest(text);
+  return manifest === undefined ? { unreadable: "its package.json isn't valid JSON" } : { manifest, bytesRead };
+}
+
+/** 5000000 → "5 MB", 50000 → "50 KB". */
+function formatBytes(bytes: number): string {
+  return bytes >= 1_000_000 ? `${Math.round(bytes / 1_000_000)} MB` : `${Math.round(bytes / 1_000)} KB`;
 }
 
 function sleep(ms: number): Promise<void> {

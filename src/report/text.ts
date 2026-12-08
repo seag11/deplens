@@ -18,7 +18,7 @@
 import { findRule } from "../rules/index.ts";
 import type { Report } from "../types.ts";
 import { printable } from "./printable.ts";
-import { groupByRule, packageLabel, summarize } from "./summary.ts";
+import { groupByRule, packageLabel, summarize, tarballNote } from "./summary.ts";
 
 /** Prose is wrapped at this width. */
 const WIDTH = 80;
@@ -56,11 +56,13 @@ export function formatText(report: Report): string {
     lines.push(`ignored  ${first.trimStart()}`, ...rest);
   }
 
-  // Warnings go last, where they are seen after the findings, and in the
-  // clean case directly under the summary.
-  if (report.warnings.length > 0) lines.push("");
-  for (const warning of report.warnings) {
-    const [first = "", ...rest] = wrap(printable(warning), " ".repeat(6));
+  // Notes go last, where they are seen after the findings, and in the clean
+  // case directly under the summary: first what was checked, then warnings.
+  const checked = tarballNote(report);
+  const notes = [...(checked ? [checked] : []), ...report.warnings.map(printable)];
+  if (notes.length > 0) lines.push("");
+  for (const note of notes) {
+    const [first = "", ...rest] = wrap(note, " ".repeat(6));
     lines.push(`note  ${first.trimStart()}`, ...rest);
   }
 

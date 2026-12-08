@@ -74,6 +74,18 @@ describe("formatText", () => {
         "      were skipped for them.\n");
   });
 
+  it("says how many tarballs were read, before any warnings, so a quiet report shows what it checked", () => {
+    const text = formatText({ packageCount: 14, findings: [], ignored: [], tarballsRead: 14, warnings: ["A warning."] });
+    assert.equal(
+      text,
+      "deplens: no findings in 14 packages\n\n" +
+        "note  Install scripts read from the tarballs of 14 packages (what npm ci runs).\n" +
+        "note  A warning.\n",
+    );
+    // Nothing to say when no tarball was read.
+    assert.doesNotMatch(formatText({ ...report, tarballsRead: 0 }), /tarballs of/);
+  });
+
   it("lists ignored findings with their reasons, without counting them", () => {
     const text = formatText({
       packageCount: 1,
@@ -103,6 +115,11 @@ describe("formatJson", () => {
 
   it("includes changedCount when comparing against a base", () => {
     assert.equal(JSON.parse(formatJson({ ...report, changedCount: 3 })).changedCount, 3);
+  });
+
+  it("includes how many tarballs were read, when online", () => {
+    assert.equal(JSON.parse(formatJson({ ...report, tarballsRead: 5 })).tarballsRead, 5);
+    assert.equal("tarballsRead" in JSON.parse(formatJson(report)), false);
   });
 
   it("includes ignored findings with their reasons", () => {

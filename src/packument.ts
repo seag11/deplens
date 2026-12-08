@@ -9,11 +9,7 @@
  */
 
 import { asString, isObject } from "./json.ts";
-
-/** The lifecycle scripts npm runs automatically when installing a package. */
-export const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall"] as const;
-
-export type InstallScriptName = (typeof INSTALL_SCRIPTS)[number];
+import { readInstallScripts, type InstallScripts } from "./manifest.ts";
 
 /** One published version. */
 export interface VersionInfo {
@@ -21,12 +17,14 @@ export interface VersionInfo {
   /** When the version was published; undefined if the registry doesn't say. */
   readonly publishedAt: Date | undefined;
   /** The install scripts this version declares, such as `{ postinstall: "node install.js" }`. */
-  readonly installScripts: Readonly<Partial<Record<InstallScriptName, string>>>;
+  readonly installScripts: InstallScripts;
   /**
    * True when the package has a `binding.gyp`, which makes npm run
    * `node-gyp rebuild` on install even without an install script.
    */
   readonly buildsNativeAddon: boolean;
+  /** Where the registry says the version's tarball is, if it says. */
+  readonly tarballUrl: string | undefined;
 }
 
 export interface Packument {
@@ -80,18 +78,13 @@ export function hasInstallScript(info: VersionInfo): boolean {
 }
 
 function readVersion(version: string, manifest: Record<string, unknown>, time: unknown): VersionInfo {
-  const scripts = isObject(manifest["scripts"]) ? manifest["scripts"] : {};
-  const installScripts: Partial<Record<InstallScriptName, string>> = {};
-  for (const name of INSTALL_SCRIPTS) {
-    const command = asString(scripts[name]);
-    if (command !== undefined) installScripts[name] = command;
-  }
-
+  const dist = isObject(manifest["dist"]) ? manifest["dist"] : {};
   return {
     version,
     publishedAt: parseDate(time),
-    installScripts,
+    installScripts: readInstallScripts(manifest),
     buildsNativeAddon: manifest["gypfile"] === true,
+    tarballUrl: asString(dist["tarball"]),
   };
 }
 

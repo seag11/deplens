@@ -3,7 +3,20 @@ import { describe, it } from "node:test";
 
 import { analyze } from "../src/analyze.ts";
 import type { Rule } from "../src/types.ts";
-import { fakeRegistry, hoursAgo, lockfileText, NOW, packumentOf, registryEntry, version } from "./helpers.ts";
+import {
+  daysAgo,
+  fakeRegistry,
+  hoursAgo,
+  lockfileText,
+  NOW,
+  packumentOf,
+  registryEntry,
+  tarballWith,
+  version,
+} from "./helpers.ts";
+
+/** The warnings without the notes every offline run carries. */
+const withoutOfflineNotes = (warnings: readonly string[]) => warnings.filter((w) => !w.startsWith("Offline:"));
 
 describe("analyze", () => {
   it("attaches the rule, package and dependency path to each finding", async () => {
@@ -79,7 +92,7 @@ describe("analyze", () => {
         { rule: "DL001", package: "native-addon", version: "3.1.0", reason: "current pin" },
       ],
     });
-    assert.deepEqual(report.warnings, [
+    assert.deepEqual(withoutOfflineNotes(report.warnings), [
       "The ignore rule for DL002 intenal-lib matches no package in the lockfile; check the package name.",
       "The ignore rule for DL001 native-addon@3.0.9 matches no package in the lockfile; check the package name and version.",
     ]);
@@ -95,7 +108,7 @@ describe("analyze", () => {
       ignore: [{ rule: "DL001", package: "native-addon", version: "3.1.0", reason: "reviewed" }],
     });
     assert.equal(report.changedCount, 0);
-    assert.deepEqual(report.warnings, []);
+    assert.deepEqual(withoutOfflineNotes(report.warnings), []);
   });
 
   it("runs only the rules it is given", async () => {
@@ -173,13 +186,14 @@ describe("analyze", () => {
 
     it("warns which rules that need the registry were skipped", async () => {
       const report = await analyze({ lockfile: lockfileText({}), rules: [needsRegistry] });
-      assert.deepEqual(report.warnings, ["Offline: skipped TEST needs-registry."]);
+      assert.deepEqual(report.warnings, ["Offline: skipped TEST needs-registry.", "Offline: package tarballs weren't read, so install scripts come from the lockfile only."]);
     });
 
-    it("doesn't warn when none of the rules need the registry", async () => {
-      // DL001 and DL002 both work offline; DL001 just can't escalate.
+    it("says tarballs weren't read, even when no rule needs the registry", async () => {
+      // DL001 and DL002 both work offline; DL001 just can't read the tarball or escalate.
       const report = await analyze({ lockfile: lockfileText({}) });
-      assert.deepEqual(report.warnings, []);
+      assert.deepEqual(report.warnings, ["Offline: package tarballs weren't read, so install scripts come from the lockfile only."]);
+      assert.equal(report.tarballsRead, undefined);
     });
   });
 
@@ -251,6 +265,61 @@ describe("analyze", () => {
       assert.deepEqual(report.warnings, [
         "Couldn't get registry metadata for 2 packages (unknown, unreachable); registry checks were skipped for them.",
       ]);
+    });
+
+    describe("tarballs", () => {
+      it("reads each registry package's tarball once, from the lockfile's address, and counts them", async () => {
+        const registry = fakeRegistry([freshLib]);
+        const report = await analyze({ lockfile: text, registry: registry.client, now: NOW });
+        // Not git-lib (from git) and not inner (bundled inside fresh-lib).
+        assert.deepEqual(registry.tarballRequests, ["https://registry.npmjs.org/fresh-lib/-/fresh-lib-2.0.0.tgz"]);
+        assert.equal(report.tarballsRead, 1);
+      });
+
+      it("uses the registry's tarball address when the lockfile leaves it out", async () => {
+        const noResolved = lockfileText({ "node_modules/some-lib": { version: "1.0.0", integrity: "sha512-AAAA" } });
+        const tarballUrl = "https://registry.npmjs.org/some-lib/-/some-lib-1.0.0.tgz";
+        const registry = fakeRegistry([packumentOf("some-lib", [version("1.0.0", { tarballUrl })])]);
+        await analyze({ lockfile: noResolved, registry: registry.client, now: NOW });
+        assert.deepEqual(registry.tarballRequests, [tarballUrl]);
+      });
+
+      it("reports tarballs it couldn't read, and checks the rest", async () => {
+        const two = lockfileText({
+          "node_modules/fresh-lib": registryEntry("fresh-lib", "2.0.0"),
+          "node_modules/big-lib": registryEntry("big-lib", "1.0.0"),
+        });
+        const registry = fakeRegistry([freshLib, packumentOf("big-lib", [version("1.0.0")])], [], {
+          "big-lib@1.0.0": { unreadable: "its package.json isn't within the first 5 MB" },
+        });
+        const report = await analyze({ lockfile: two, registry: registry.client, now: NOW });
+        assert.equal(report.tarballsRead, 1);
+        assert.deepEqual(report.warnings, [
+          "Couldn't read the tarball of 1 package, so the install scripts it would run weren't checked: " +
+            "big-lib@1.0.0 (its package.json isn't within the first 5 MB).",
+        ]);
+      });
+
+      it("doesn't request a tarball when the registry metadata is missing", async () => {
+        const registry = fakeRegistry([], ["fresh-lib"]);
+        await analyze({ lockfile: text, registry: registry.client, now: NOW });
+        assert.deepEqual(registry.tarballRequests, []);
+      });
+
+      it("passes the tarball's package.json to the rules", async () => {
+        // The lockfile records no install script, because the registry metadata shows none.
+        const hidden = lockfileText({ "node_modules/helper-lib": registryEntry("helper-lib", "1.0.2") });
+        const registry = fakeRegistry(
+          [packumentOf("helper-lib", [version("1.0.1", { publishedAt: daysAgo(40) }), version("1.0.2")])],
+          [],
+          { "helper-lib@1.0.2": tarballWith("helper-lib", "1.0.2", { postinstall: "node dropper.js" }) },
+        );
+        const { findings } = await analyze({ lockfile: hidden, registry: registry.client, now: NOW });
+        assert.deepEqual(
+          findings.map((f) => `${f.ruleId} ${f.severity} ${f.message}`),
+          ['DL001 high Runs postinstall "node dropper.js"; 1.0.1 didn\'t have one'],
+        );
+      });
     });
   });
 });

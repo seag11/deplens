@@ -28,7 +28,7 @@
 import { findRule } from "../rules/index.ts";
 import type { Finding, Report } from "../types.ts";
 import { printable } from "./printable.ts";
-import { groupByRule, packageLabel, summarize } from "./summary.ts";
+import { groupByRule, packageLabel, summarize, tarballNote } from "./summary.ts";
 
 /** Longest value from outside deplens that is shown, in characters. */
 const MAX_VALUE_CHARS = 500;
@@ -64,9 +64,10 @@ export function formatMarkdown(report: Report): string {
     lines.push("", "**Accepted findings** (not counted)", "", ...accepted);
   }
 
-  if (report.warnings.length > 0) {
+  const checked = tarballNote(report);
+  if (checked !== undefined || report.warnings.length > 0) {
     const notes = withinBudget(
-      report.warnings.map((warning) => `- ${value(warning)}`),
+      [...(checked ? [checked] : []), ...report.warnings].map((note) => `- ${value(note)}`),
       BUDGET_BYTES.notes,
       (count) => `- …and ${count} more ${plural(count, "note")}, listed in the command's output.`,
     );

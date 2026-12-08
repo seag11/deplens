@@ -97,6 +97,11 @@ describe("formatMarkdown", () => {
     assert.doesNotMatch(markdown, /\| Severity \|/);
   });
 
+  it("lists how many tarballs were read as the first note", () => {
+    const markdown = formatMarkdown(report({ findings: [], tarballsRead: 3, warnings: ["A warning."] }));
+    assert.match(markdown, /\*\*Notes\*\*\n\n- Install scripts read from the tarballs of 3 packages \\\(what npm ci runs\\\)\\\.\n- A warning\\\./);
+  });
+
   it("renders values from outside deplens as plain text", () => {
     const hostile: Finding = {
       ...scriptFinding,

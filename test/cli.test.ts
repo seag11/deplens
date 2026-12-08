@@ -57,7 +57,11 @@ describe("deplens scan", () => {
   it("exits 0 when nothing is found", async () => {
     const { code, stdout } = await run(["scan", CLEAN]);
     assert.equal(code, EXIT_OK);
-    assert.equal(stdout, "deplens: no findings in 1 package\n");
+    // A quiet report still says what it checked.
+    assert.equal(
+      stdout,
+      "deplens: no findings in 1 package\n\nnote  Install scripts read from the tarballs of 1 package (what npm ci runs).\n",
+    );
   });
 
   it("reports every finding with its dependency path", async () => {

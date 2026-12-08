@@ -22,6 +22,8 @@ export function formatJson(report: Report): string {
       return { ...finding, why: rule?.why, fix: rule?.fix };
     }),
     ignored: report.ignored,
+    // Present only when online (JSON drops undefined).
+    tarballsRead: report.tarballsRead,
     warnings: report.warnings,
   };
   return JSON.stringify(output, null, 2) + "\n";

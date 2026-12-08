@@ -45,6 +45,7 @@ describe("DL001 install-script", () => {
       assert.deepEqual(match?.evidence, {
         hasInstallScript: true,
         scripts: 'postinstall "node install.js"',
+        scriptsFrom: "registry",
         newInThisVersion: false,
         previousVersion: "1.0.0",
         ageHours: 720,
@@ -111,6 +112,61 @@ describe("DL001 install-script", () => {
         withPackument(packumentOf("some-lib", [version("1.0.0")])),
       );
       assert.equal(match?.message, "Runs a script when it is installed");
+    });
+  });
+
+  describe("with the tarball's package.json", () => {
+    /** Checks some-lib@1.0.1 (registry history as given) with a tarball declaring `tarballScripts`. */
+    function checkWithTarball(
+      tarballScripts: Record<string, string>,
+      lockfileSaysScript: boolean,
+      ...versions: VersionInfo[]
+    ) {
+      return installScript.check(pkg({ version: "1.0.1", hasInstallScript: lockfileSaysScript }), {
+        ...withPackument(packumentOf("some-lib", versions)),
+        tarballManifest: { name: "some-lib", version: "1.0.1", installScripts: tarballScripts },
+      });
+    }
+
+    it("shows the script npm ci will run, from the tarball", () => {
+      // The registry shows one script; the tarball, which npm ci runs, has another.
+      const match = checkWithTarball(
+        { postinstall: "node dropper.js" },
+        true,
+        version("1.0.0", { ...postinstall, publishedAt: daysAgo(60) }),
+        version("1.0.1", { ...postinstall, publishedAt: daysAgo(30) }),
+      );
+      assert.equal(match?.message, 'Runs postinstall "node dropper.js"');
+      assert.equal(match?.evidence["scriptsFrom"], "tarball");
+    });
+
+    it("catches a script that only the tarball declares, which the lockfile can't see", () => {
+      // npm built the lockfile from registry metadata showing no script.
+      const match = checkWithTarball(
+        { postinstall: "node dropper.js" },
+        false,
+        version("1.0.0", { publishedAt: daysAgo(60) }),
+        version("1.0.1", { publishedAt: daysAgo(30) }),
+      );
+      assert.equal(match?.severity, "high");
+      assert.equal(match?.message, 'Runs postinstall "node dropper.js"; 1.0.0 didn\'t have one');
+    });
+
+    it("still counts a native build, which only the registry records", () => {
+      const native = { buildsNativeAddon: true, installScripts: { install: "node-gyp rebuild" } };
+      const match = checkWithTarball(
+        {},
+        true,
+        version("1.0.0", { ...native, publishedAt: daysAgo(60) }),
+        version("1.0.1", { ...native, publishedAt: daysAgo(30) }),
+      );
+      assert.equal(match?.severity, "low");
+      assert.equal(match?.message, 'Runs install "node-gyp rebuild"');
+      assert.equal(match?.evidence["scriptsFrom"], "registry");
+    });
+
+    it("stays quiet when neither the lockfile nor the tarball has a script", () => {
+      assert.equal(checkWithTarball({}, false, version("1.0.0"), version("1.0.1")), undefined);
     });
   });
 });

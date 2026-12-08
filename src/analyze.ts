@@ -16,7 +16,8 @@ import type { IgnoreRule } from "./config.ts";
 import { changedPackages } from "./diff.ts";
 import { applyIgnores, unmatchedIgnores } from "./ignore.ts";
 import { LockfileError, parseLockfile } from "./lockfile.ts";
-import type { Packument } from "./packument.ts";
+import type { Manifest } from "./manifest.ts";
+import { findVersion, type Packument } from "./packument.ts";
 import type { RegistryClient } from "./registry.ts";
 import { RULES } from "./rules/index.ts";
 import { severityRank } from "./severity.ts";
@@ -89,15 +90,23 @@ export async function analyze(input: AnalyzeInput): Promise<Report> {
   }
 
   let packuments = new Map<string, Packument>();
+  let tarballs = new Map<string, Manifest>();
+  let tarballsRead: number | undefined;
   if (input.registry === undefined) {
     const skipped = rules.filter((rule) => rule.needsRegistry);
     if (skipped.length > 0) {
       warnings.push(`Offline: skipped ${skipped.map((rule) => `${rule.id} ${rule.name}`).join(", ")}.`);
     }
+    warnings.push("Offline: package tarballs weren't read, so install scripts come from the lockfile only.");
   } else {
     const fetched = await fetchPackuments(packages, registries, registryHosts, input.registry);
     packuments = fetched.packuments;
     if (fetched.missing.length > 0) warnings.push(missingWarning(fetched.missing));
+
+    const read = await readTarballs(packages, packuments, registryHosts, input.registry);
+    tarballs = read.manifests;
+    tarballsRead = read.manifests.size;
+    if (read.unreadable.length > 0) warnings.push(unreadableWarning(read.unreadable));
   }
 
   const shared = {
@@ -107,7 +116,11 @@ export async function analyze(input: AnalyzeInput): Promise<Report> {
 
   const findings: Finding[] = [];
   for (const pkg of packages) {
-    const ctx: RuleContext = { ...shared, packument: packuments.get(pkg.name) };
+    const ctx: RuleContext = {
+      ...shared,
+      packument: packuments.get(pkg.name),
+      tarballManifest: tarballs.get(packageId(pkg)),
+    };
     for (const rule of rules) {
       const match = rule.check(pkg, ctx);
       if (match === undefined) continue;
@@ -133,6 +146,7 @@ export async function analyze(input: AnalyzeInput): Promise<Report> {
     ...(input.base !== undefined ? { changedCount: packages.length } : {}),
     findings: reported,
     ignored,
+    ...(tarballsRead !== undefined ? { tarballsRead } : {}),
     warnings,
   };
 }
@@ -191,6 +205,68 @@ function unmatchedWarning(ignore: IgnoreRule): string {
   const target = ignore.version === undefined ? ignore.package : `${ignore.package}@${ignore.version}`;
   const check = ignore.version === undefined ? "the package name" : "the package name and version";
   return `The ignore rule for ${ignore.rule} ${target} matches no package in the lockfile; check ${check}.`;
+}
+
+/**
+ * Reads the package.json in the tarball of each package that came from a
+ * registry and whose registry metadata was found. (When the metadata is
+ * missing, a warning already covers the package, and its tarball would
+ * likely fail the same way.) Keyed by name@version.
+ *
+ * The tarball is the one npm installs: the lockfile's `resolved` URL, or
+ * where the registry says it is when the lockfile leaves that out.
+ */
+async function readTarballs(
+  packages: readonly PackageNode[],
+  packuments: ReadonlyMap<string, Packument>,
+  registryHosts: ReadonlySet<string>,
+  client: RegistryClient,
+): Promise<{ manifests: Map<string, Manifest>; unreadable: Array<{ id: string; reason: string }> }> {
+  const unreadable: Array<{ id: string; reason: string }> = [];
+  const urls = new Map<string, string>();
+  for (const pkg of packages) {
+    const id = packageId(pkg);
+    const packument = packuments.get(pkg.name);
+    const info = packument && findVersion(packument, pkg.version);
+    if (pkg.bundled || info === undefined || urls.has(id)) continue;
+    if (classifySource(pkg.resolved, registryHosts).kind !== "registry") continue;
+
+    const url = pkg.resolved ?? info.tarballUrl;
+    if (url === undefined) unreadable.push({ id, reason: "the registry doesn't say where its tarball is" });
+    else urls.set(id, url);
+  }
+
+  const requests = [...urls];
+  const results = await Promise.allSettled(requests.map(([, url]) => client.tarballManifest(url)));
+
+  const manifests = new Map<string, Manifest>();
+  requests.forEach(([id], index) => {
+    const result = results[index];
+    if (result?.status === "fulfilled") {
+      const read = result.value;
+      if ("manifest" in read) manifests.set(id, read.manifest);
+      else unreadable.push({ id, reason: read.unreadable });
+    } else {
+      unreadable.push({ id, reason: (result?.reason as Error | undefined)?.message ?? "unknown error" });
+    }
+  });
+
+  return { manifests, unreadable: unreadable.sort((a, b) => a.id.localeCompare(b.id)) };
+}
+
+/** `some-lib@1.0.0`: the key for anything that belongs to one version. */
+function packageId(pkg: PackageNode): string {
+  return `${pkg.name}@${pkg.version}`;
+}
+
+function unreadableWarning(unreadable: ReadonlyArray<{ id: string; reason: string }>): string {
+  const listed = unreadable
+    .slice(0, MAX_NAMES_IN_WARNING)
+    .map(({ id, reason }) => `${id} (${reason})`)
+    .join("; ");
+  const more = unreadable.length > MAX_NAMES_IN_WARNING ? `; and ${unreadable.length - MAX_NAMES_IN_WARNING} more` : "";
+  const subject = unreadable.length === 1 ? "1 package" : `${unreadable.length} packages`;
+  return `Couldn't read the tarball of ${subject}, so the install scripts it would run weren't checked: ${listed}${more}.`;
 }
 
 function missingWarning(names: readonly string[]): string {

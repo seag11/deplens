@@ -1,6 +1,7 @@
 /**
- * Keeps the core of deplens pure: rules and report formatters must never
- * touch the network, the file system, the clock or the process.
+ * Keeps the core of deplens pure: rules, report formatters and the tarball
+ * readers must never touch the network, the file system, the clock or the
+ * process.
  *
  * That's the design rule everything else relies on. Rules get everything they
  * need through their arguments, which keeps them deterministic and testable
@@ -27,6 +28,13 @@ const SRC = fileURLToPath(new URL("../src/", import.meta.url));
 /** Folders (under src/) whose modules, and everything they import, must be pure. */
 const PURE_FOLDERS = ["rules", "report"];
 
+/**
+ * Single modules (under src/) that must be pure too: the tarball readers.
+ * They parse bytes and text handed to them, and the HTTP client does the
+ * downloading.
+ */
+const PURE_FILES = ["tar.ts", "manifest.ts"];
+
 /** deplens's own modules that do I/O by design. Pure code must never reach them. */
 const IO_MODULES = ["registry.ts", "git.ts", "cli.ts", "bin.ts", "analyze.ts"];
 
@@ -41,13 +49,18 @@ const IMPURE_GLOBALS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\brequire\s*\(/, "require()"],
 ];
 
-describe("architecture: rules and formatters are pure", () => {
+describe("architecture: rules, formatters and tarball readers are pure", () => {
   for (const folder of PURE_FOLDERS) {
     for (const file of readdirSync(join(SRC, folder)).filter((name) => name.endsWith(".ts"))) {
       it(`${folder}/${file} reaches no I/O`, () => {
         assert.deepEqual(impurities(SRC, join(SRC, folder, file), IO_MODULES), []);
       });
     }
+  }
+  for (const file of PURE_FILES) {
+    it(`${file} reaches no I/O`, () => {
+      assert.deepEqual(impurities(SRC, join(SRC, file), IO_MODULES), []);
+    });
   }
 });
 

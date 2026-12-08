@@ -18,6 +18,7 @@ describe("parsePackument", () => {
       publishedAt: new Date("2026-08-08T20:00:55.454Z"),
       installScripts: { postinstall: "node install.js" },
       buildsNativeAddon: false,
+      tarballUrl: "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz",
     });
   });
 
@@ -67,6 +68,7 @@ describe("parsePackument", () => {
         publishedAt: undefined,
         installScripts: {},
         buildsNativeAddon: false,
+        tarballUrl: undefined,
       },
     ]);
   });

@@ -16,7 +16,18 @@ import { describe, it } from "node:test";
 import { analyze } from "../src/analyze.ts";
 import type { Packument } from "../src/packument.ts";
 import { isAtLeast } from "../src/severity.ts";
-import { daysAgo, fakeRegistry, hoursAgo, lockfileText, NOW, packumentOf, registryEntry, version } from "./helpers.ts";
+import type { TarballRead } from "../src/registry.ts";
+import {
+  daysAgo,
+  fakeRegistry,
+  hoursAgo,
+  lockfileText,
+  NOW,
+  packumentOf,
+  registryEntry,
+  tarballWith,
+  version,
+} from "./helpers.ts";
 
 interface Outcome {
   /** "RULE severity package", sorted. */
@@ -25,10 +36,15 @@ interface Outcome {
   readonly failsAtMedium: boolean;
 }
 
-async function scenario(options: { lockfile: Record<string, unknown>; packuments?: Packument[] }): Promise<Outcome> {
+async function scenario(options: {
+  lockfile: Record<string, unknown>;
+  packuments?: Packument[];
+  /** Tarballs whose package.json differs from the registry metadata, by name@version. */
+  tarballs?: Record<string, TarballRead>;
+}): Promise<Outcome> {
   const report = await analyze({
     lockfile: lockfileText(options.lockfile),
-    registry: fakeRegistry(options.packuments ?? []).client,
+    registry: fakeRegistry(options.packuments ?? [], [], options.tarballs).client,
     now: NOW,
   });
   return {
@@ -70,6 +86,19 @@ describe("attack shapes", () => {
     assert.deepEqual(outcome, { findings: ["DL001 high some-lib"], failsAtHigh: true, failsAtMedium: true });
   });
 
+  it("an install script hidden from the registry metadata", async () => {
+    // The registry shows no install script, so npm records none in the
+    // lockfile. The tarball's package.json has one, and npm ci runs it.
+    // DL001 reads the tarball, so it sees the script, and it's new compared
+    // with the version before. (DL007 will also name the disguise itself.)
+    const outcome = await scenario({
+      lockfile: { "node_modules/helper-lib": registryEntry("helper-lib", "1.0.2") },
+      packuments: [packumentOf("helper-lib", [version("1.0.1"), version("1.0.2", { publishedAt: daysAgo(10) })])],
+      tarballs: { "helper-lib@1.0.2": tarballWith("helper-lib", "1.0.2", { postinstall: "node dropper.js" }) },
+    });
+    assert.deepEqual(outcome, { findings: ["DL001 high helper-lib"], failsAtHigh: true, failsAtMedium: true });
+  });
+
   it("a dependency is installed from a git repository", async () => {
     const outcome = await scenario({
       lockfile: { "node_modules/forked-lib": { version: "1.0.0", resolved: "github:someone/forked-lib#4f2c1e9" } },
@@ -93,16 +122,6 @@ describe("attack shapes", () => {
       assert.deepEqual(outcome, { findings: [], failsAtHigh: false, failsAtMedium: false });
     });
 
-    it("an install script hidden from the registry metadata", async () => {
-      // The registry shows no install script, so npm records none in the
-      // lockfile and DL001 sees nothing. The tarball's package.json has one,
-      // and npm ci runs it. Comparing the two is the next milestone (DL007).
-      const outcome = await scenario({
-        lockfile: { "node_modules/helper-lib": registryEntry("helper-lib", "1.0.2") },
-        packuments: [packumentOf("helper-lib", [version("1.0.1"), version("1.0.2", { publishedAt: daysAgo(10) })])],
-      });
-      assert.deepEqual(outcome, { findings: [], failsAtHigh: false, failsAtMedium: false });
-    });
   });
 });
 

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { randomBytes } from "node:crypto";
+
 import { HttpRegistryClient, packumentUrl, RegistryError } from "../src/registry.ts";
+import { buildTgz, streamedResponse, type TarEntry } from "./tar-builder.ts";
 
 const PACKUMENT = { name: "some-lib", versions: { "1.0.0": {} }, time: { "1.0.0": "2026-01-01T00:00:00Z" } };
 
@@ -96,5 +99,70 @@ describe("HttpRegistryClient", () => {
     const names = Array.from({ length: 12 }, (_, i) => `pkg-${i}`);
     await Promise.all(names.map((name) => limited.packument(name, "https://registry.npmjs.org/")));
     assert.equal(peak, 3);
+  });
+});
+
+describe("HttpRegistryClient.tarballManifest", () => {
+  const URL_ = "https://registry.npmjs.org/some-lib/-/some-lib-1.0.0.tgz";
+  const PACKAGE_JSON = JSON.stringify({ name: "some-lib", version: "1.0.0", scripts: { postinstall: "node x.js" } });
+  const tgz = (entries: TarEntry[]) => streamedResponse(buildTgz(entries));
+
+  it("reads the install scripts from the tarball's package.json", async () => {
+    const { fetch } = fakeFetch(tgz([{ name: "package/package.json", content: PACKAGE_JSON }]));
+    const read = await client(fetch).tarballManifest(URL_);
+    assert.ok("manifest" in read);
+    assert.deepEqual(read.manifest, { name: "some-lib", version: "1.0.0", installScripts: { postinstall: "node x.js" } });
+  });
+
+  it("stops downloading once package.json has been read", async () => {
+    // Random bytes can't be compressed away, so the tarball really is large.
+    const archive = buildTgz([
+      { name: "package/package.json", content: PACKAGE_JSON },
+      { name: "package/blob.bin", content: randomBytes(2_000_000) },
+    ]);
+    const { fetch } = fakeFetch(streamedResponse(archive));
+    const read = await client(fetch).tarballManifest(URL_);
+    assert.ok("manifest" in read);
+    assert.ok(read.bytesRead < archive.length / 4, `downloaded ${read.bytesRead} of ${archive.length} bytes`);
+  });
+
+  it("reports a package.json beyond the size limit as unreadable", async () => {
+    const archive = buildTgz([
+      { name: "package/blob.bin", content: randomBytes(200_000) },
+      { name: "package/package.json", content: PACKAGE_JSON },
+    ]);
+    const { fetch } = fakeFetch(streamedResponse(archive));
+    const limited = new HttpRegistryClient({ fetch, retryDelayMs: 0, maxTarballBytes: 50_000 });
+    assert.deepEqual(await limited.tarballManifest(URL_), { unreadable: "its package.json isn't within the first 50 KB" });
+  });
+
+  it("reports a tarball that isn't there yet, without treating it as a failure", async () => {
+    const { fetch } = fakeFetch(new Response("Not found", { status: 404 }));
+    const read = await client(fetch).tarballManifest(URL_);
+    assert.deepEqual(read, { unreadable: "the registry has no tarball at this address yet (HTTP 404)" });
+  });
+
+  it("reports a package.json that isn't valid JSON", async () => {
+    const { fetch } = fakeFetch(tgz([{ name: "package/package.json", content: "{ nope" }]));
+    assert.deepEqual(await client(fetch).tarballManifest(URL_), { unreadable: "its package.json isn't valid JSON" });
+  });
+
+  it("reports an archive without a top-level package.json", async () => {
+    const { fetch } = fakeFetch(tgz([{ name: "package/index.js", content: "module.exports = 1;" }]));
+    assert.deepEqual(await client(fetch).tarballManifest(URL_), { unreadable: "the archive has no top-level package.json" });
+  });
+
+  it("treats a response that isn't gzip as a registry error", async () => {
+    const { fetch } = fakeFetch(new Response("<html>not a tarball</html>", { status: 200 }));
+    await assert.rejects(client(fetch).tarballManifest(URL_), RegistryError);
+  });
+
+  it("retries once when rate limited", async () => {
+    const { fetch, urls } = fakeFetch(
+      new Response("slow down", { status: 429, headers: { "retry-after": "0" } }),
+      tgz([{ name: "package/package.json", content: PACKAGE_JSON }]),
+    );
+    assert.ok("manifest" in (await client(fetch).tarballManifest(URL_)));
+    assert.equal(urls.length, 2);
   });
 });

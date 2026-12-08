@@ -2,10 +2,12 @@
  * Core types shared by every part of deplens.
  *
  * This module holds no logic, so the parser, the rules, the reporters and the
- * CLI can all depend on it without depending on each other. Its only import
- * is the Packument type, which the registry rules read.
+ * CLI can all depend on it without depending on each other. Its only imports
+ * are the types rules read: registry metadata (Packument) and a tarball's
+ * package.json (Manifest).
  */
 
+import type { Manifest } from "./manifest.ts";
 import type { Packument } from "./packument.ts";
 
 /**
@@ -75,6 +77,11 @@ export interface RuleContext {
    * reached; rules that need it then stay quiet.
    */
   readonly packument: Packument | undefined;
+  /**
+   * The `package.json` inside this version's tarball: what `npm ci` actually
+   * installs. Undefined when offline, or when the tarball couldn't be read.
+   */
+  readonly tarballManifest: Manifest | undefined;
   /**
    * Hostnames that packages may be downloaded from, such as
    * `registry.npmjs.org`. Anything else counts as an unusual source.
@@ -152,6 +159,11 @@ export interface Report {
    * towards the summary or the exit code, but are always shown.
    */
   readonly ignored: readonly IgnoredFinding[];
+  /**
+   * How many packages had the package.json in their tarball read, so a
+   * quiet report shows what was actually checked. Absent when offline.
+   */
+  readonly tarballsRead?: number;
   /**
    * Things that limited the analysis, such as running offline or a registry
    * that couldn't be reached. Shown so a quiet report isn't mistaken for a
