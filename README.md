@@ -6,7 +6,7 @@ Every npm package describes itself twice: in the registry's metadata, which the 
 
 deplens checks the dependencies a change brings in: what runs when they're installed, and where they come from. Each finding says what it saw, why that matters, and what to do about it.
 
-**Status: early, and being refocused.** deplens reads `package-lock.json` (lockfileVersion 2 and 3), flags install scripts (DL001) and unusual package sources (DL002), can check only what changed since a git ref, accepts known findings through `.deplens.json`, and runs in CI as a GitHub Action. The core check, comparing each package's tarball with its registry metadata (DL007 and DL008), is being built next; see [PLAN.md](PLAN.md).
+**Status: early, and being refocused.** deplens reads `package-lock.json` (lockfileVersion 2 and 3), reads the `package.json` inside each changed dependency's tarball, flags install scripts (DL001, using the tarball's real scripts) and unusual package sources (DL002), can check only what changed since a git ref, accepts known findings through `.deplens.json`, and runs in CI as a GitHub Action. The core check, comparing each tarball with its registry metadata to name a disguised package (DL007 and DL008), is being built next; see [PLAN.md](PLAN.md).
 
 ## Usage
 
@@ -43,7 +43,7 @@ DL002 unusual-source
 | `--base <git-ref>` | Check only packages that are new or changed since the current branch split from this ref, such as `origin/main` or a commit SHA. The base lockfile is read with git, so `dir` must be in a repository |
 | `--fail-on <severity>` | Exit with code 1 if any finding is at least `low`, `medium` or `high` (default: `high`) |
 | `--registry <url>` | A registry packages may come from. Repeat for several. Default: the public npm registry |
-| `--offline` | Don't contact the registry. Checks that need registry metadata are skipped, and the report says so |
+| `--offline` | Don't contact the registry. Tarballs aren't read, so install scripts come from the lockfile only, and the report says so |
 | `--json` | Print the report as JSON |
 | `--markdown-file <path>` | Also write the report as Markdown to this file, for a CI job summary (such as `$GITHUB_STEP_SUMMARY`) or a pull request comment. Text that comes from packages or the registry is escaped, so a crafted package name or script can't add links, images or HTML to the page. Very long values are shortened and the report stays under 1 MiB, GitHub's limit for a job summary; anything left out is counted and listed in the normal output |
 
@@ -59,7 +59,9 @@ Like a pull request diff, `--base` compares against the point where the current 
 
 **Output is safe to display.** Package names and scripts come from lockfiles and the registry, which other people control. Every output format shows control characters (such as terminal escape sequences and carriage returns) and invisible characters (such as right-to-left overrides) as visible escapes like `\u{1B}`, so a crafted value can't hide a line, fake a result or reorder text in your terminal, CI log or job summary.
 
-Online, deplens downloads each changed package's registry metadata (up to a few megabytes for packages with long histories), 8 requests at a time. If some metadata can't be fetched, those packages are still checked offline and the report lists them.
+Online, deplens downloads each changed package's registry metadata (up to a few megabytes for packages with long histories) and reads the `package.json` inside its tarball, 8 requests at a time. It stops downloading a tarball as soon as that file has been read, which for most packages is within the first few kilobytes. A full scan of a 338-package project took 15 seconds.
+
+**Every report says what it checked**, such as "Install scripts read from the tarballs of 14 packages (what npm ci runs)", and lists anything it couldn't check, with the reason: metadata the registry couldn't provide, a tarball not yet downloadable, or a `package.json` that isn't within the first 5 MB of its tarball. Some packages that ship large platform binaries place it after the binary. A quiet report therefore means "checked", never "didn't look".
 
 ## Running in CI
 
@@ -147,12 +149,12 @@ DL003 to DL006 (typosquats, recent releases, new publishers and dropped provenan
 
 The package runs a preinstall, install or postinstall script (or builds a native addon). Install scripts run with your permissions as soon as a package is installed, on developer machines and in CI, which makes them the most common way malicious packages run their payload. Many legitimate packages use them to fetch or compile a native binary, so this is `low` on its own.
 
-With registry metadata, the finding shows the script itself, and is `high` when:
+Online, deplens reads the install scripts from the package's tarball, because that's what `npm ci` runs, and the finding shows the script itself. That also catches a script the registry metadata hides: npm builds the lockfile from that metadata, so such a script never appears in the lockfile. The finding is `high` when:
 
 - **the script is new**: the version published just before had none. Self-spreading attacks republish a victim's other packages with a script added, and legitimate packages rarely add one.
 - **the version is fresh**: published less than 3 days ago, so a malicious script hasn't had time to be noticed.
 
-**What it doesn't catch yet:** an install script hidden from the registry metadata. npm builds the lockfile from that metadata, so a hidden script never shows up in it. That's what DL007 is for.
+**Offline,** only the lockfile is available, so a script hidden from the registry metadata can't be seen. Run online to catch it. DL007 (in progress) will also name the disguise itself.
 
 ### DL002 unusual-source
 
@@ -189,7 +191,7 @@ npm run build    # compile to dist/
 
 The tests run the TypeScript sources directly with Node's built-in type stripping, and never touch the network: the registry client is replaced by a fake, and the clock by a fixed date.
 
-The code is organised around one rule: rules are pure functions. The CLI reads the lockfile, `analyze()` parses it, fetches registry metadata through a `RegistryClient` and runs each rule on each package, and the reporters format the result. No rule touches the network, the file system or the clock, so each one is tested with plain objects. A test (`test/architecture.test.ts`) enforces this: it follows every import from `src/rules/` and `src/report/`, transitively, and fails if any of that code can reach the network, the file system, the clock or the process.
+The code is organised around one rule: rules are pure functions. The CLI reads the lockfile, `analyze()` parses it, fetches registry metadata through a `RegistryClient` and runs each rule on each package, and the reporters format the result. No rule touches the network, the file system or the clock, so each one is tested with plain objects. A test (`test/architecture.test.ts`) enforces this: it follows every import from `src/rules/`, `src/report/` and the tarball readers (`tar.ts`, `manifest.ts`), transitively, and fails if any of that code can reach the network, the file system, the clock or the process.
 
 ```
 src/
@@ -201,6 +203,8 @@ src/
   git.ts            reads the base lockfile from git history
   source.ts         where a package was downloaded from
   packument.ts      registry metadata → the few fields the rules read
+  manifest.ts       a tarball's package.json → the fields the rules read
+  tar.ts            streaming tar reader that finds a tarball's package.json
   registry.ts       the RegistryClient interface and its HTTP implementation
   rules/            one file per rule, listed in rules/index.ts
   analyze.ts        fetches metadata, runs the rules, orders the findings

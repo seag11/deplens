@@ -139,9 +139,9 @@ action.yml          the GitHub Action
 integrations/       the Action's script, and example GitLab CI and Bitbucket pipelines
 ```
 
-- **`RuleContext` gains `tarballManifest` and `approved`.** The first is the tarball's `package.json` fields, undefined when offline or unavailable, just as `packument` works today. The second is whether `allowScripts` approves this package version.
+- **`RuleContext` has `tarballManifest`** (milestone 2): the tarball's `package.json` fields, undefined when offline or unreadable. It gains **`approved`** in milestone 3: whether `allowScripts` approves this package version.
 - **Approvals are read from the scanned folder's `package.json`,** using npm 12's format (`"name@version": true`, or a name-only entry). A denial (`false`) or an absent entry means not approved. The CLI reads the file and the engine receives its text, so the engine stays free of I/O.
-- **Streaming with an early stop:** most tarballs are abandoned after a few kilobytes, about 0.3 MB on average in the measurements. A tarball whose `package.json` isn't within the first 5 MB is skipped and listed, never silently passed.
+- **Streaming with an early stop:** most tarballs are abandoned after a few kilobytes, about 0.3 MB on average in the measurements. A tarball whose `package.json` isn't within the first 5 MB is skipped and listed, never silently passed. Tarballs are read only for packages whose registry metadata was found, from the lockfile's `resolved` address (or the registry's, when the lockfile leaves it out). Decompression uses Node's zlib streams, because the web `DecompressionStream` reads the whole download first.
 - **No integrity check of its own:** registry tarballs can't change once published, and `npm ci` verifies the hash at install, so reading the same URL reads the same bytes.
 - **Offline,** DL007 and DL008 can't run, and the report says so. DL001 (without its escalation) and DL002 still run.
 - **Zero runtime dependencies:** the tar reader is about 100 lines on top of Node's `zlib`. The architecture test keeps `tar.ts`, `manifest.ts` and `approvals.ts` pure.
@@ -195,8 +195,10 @@ Publish the numbers in the README:
 Each one is a complete stopping point.
 
 1. **Re-scope (1 session). Done.** DL003–DL006 retired, with their code, tests and the parsing they alone needed; the README re-positioned around approval integrity; this plan.
-2. **Tarball manifests (1–2 sessions).** `tar.ts`, `registry.tarballManifest()`, engine wiring, size cap, and the "verified" and "couldn't check" reporting.
-3. **The checks (1–2 sessions).** `manifest.ts`, `approvals.ts`, DL007, DL008, DL001 reading the tarball's scripts, the normalisation rules, the attack-shape tests and the local-registry reproduction.
+2. **Tarball manifests (1–2 sessions). Done.** `tar.ts` (streaming tar reader: ustar prefixes, pax and GNU long names, large files skipped without buffering), `manifest.ts`, `registry.tarballManifest()` with a 5 MB cap, engine wiring, the "read from the tarballs of N packages" note and the "couldn't read" warning. Pulled forward from milestone 3: **DL001 reads the tarball's install scripts**, so it shows what `npm ci` runs and already catches a script the registry metadata hides (the 2023 proof-of-concept package, which the lockfile records as having no install script, is reported `high`).
+   - Found while building: in Node, the web `DecompressionStream` pulls in the whole download before producing any output, which defeats stopping early. The reader uses Node's zlib streams instead, which apply back-pressure (9 of 123 chunks of a 2 MB tarball read).
+   - Measured: a full online scan of a 338-package project took 15 s; 318 tarballs read, 3 `low` findings, no false positives. The 20 unread were one package family's platform binaries, which put `package.json` after a binary over 5 MB; they're listed in a warning, not passed silently. Evaluate in milestone 4 whether a larger cap, or a cap that adapts to the package, is worth the bandwidth.
+3. **The checks (1–2 sessions).** `manifest.ts` gains dependencies, `bin` and the normalisation rules; `approvals.ts`; DL007; DL008; the attack-shape tests and the local-registry reproduction.
 4. **Evaluation (1 session).** The measurements above, in the README.
 5. **Release (1 session).** A write-up in `docs/` explaining the gap, the npm 12 approval angle and the measurements, linked from the README; `SECURITY.md`; a tagged GitHub release. Then run it on the Bitbucket production app.
 
