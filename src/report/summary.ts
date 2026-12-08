@@ -36,13 +36,18 @@ export function summarize(report: Report): string {
 
 /**
  * What was checked against the tarballs, so a quiet report shows the work it
- * did: "Install scripts read from the tarballs of 14 packages (what npm ci
- * runs)." Undefined when no tarball was read.
+ * did: "The tarballs of 14 packages were checked against their registry
+ * metadata (install scripts, dependencies, executables)." Undefined when no
+ * tarball was read.
  */
 export function tarballNote(report: Report): string | undefined {
   const read = report.tarballsRead ?? 0;
   if (read === 0) return undefined;
-  return `Install scripts read from the tarballs of ${plural(read, "package")} (what npm ci runs).`;
+  const checked =
+    read === 1
+      ? "The tarball of 1 package was checked against its registry metadata"
+      : `The tarballs of ${plural(read, "package")} were checked against their registry metadata`;
+  return `${checked} (install scripts, dependencies, executables).`;
 }
 
 export function countBySeverity(findings: readonly Finding[]): Record<Severity, number> {

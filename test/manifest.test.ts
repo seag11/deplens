@@ -12,11 +12,9 @@ describe("parseManifest", () => {
         scripts: { test: "node --test", preinstall: "node pre.js", postinstall: "node post.js" },
       }),
     );
-    assert.deepEqual(manifest, {
-      name: "some-lib",
-      version: "1.0.0",
-      installScripts: { preinstall: "node pre.js", postinstall: "node post.js" },
-    });
+    assert.deepEqual(manifest?.installScripts, { preinstall: "node pre.js", postinstall: "node post.js" });
+    assert.equal(manifest?.name, "some-lib");
+    assert.equal(manifest?.version, "1.0.0");
   });
 
   it("ignores a leading byte-order mark, as npm does", () => {
@@ -28,11 +26,16 @@ describe("parseManifest", () => {
   });
 
   it("treats fields of the wrong type as missing", () => {
-    assert.deepEqual(parseManifest(JSON.stringify({ name: 1, version: [], scripts: { install: 2 } })), {
-      name: undefined,
-      version: undefined,
-      installScripts: {},
-    });
+    assert.deepEqual(
+      parseManifest(JSON.stringify({ name: 1, version: [], scripts: { install: 2 }, dependencies: { a: 1, b: "^1" }, bin: 3 })),
+      {
+        name: undefined,
+        version: undefined,
+        installScripts: {},
+        dependencies: { dependencies: { b: "^1" }, optionalDependencies: {}, peerDependencies: {} },
+        bin: {},
+      },
+    );
   });
 });
 

@@ -27,6 +27,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc",
     "test": "node --test \"test/**/*.test.ts\"",
+    "check:npm": "node --test test/npm-behaviour.check.ts",
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {

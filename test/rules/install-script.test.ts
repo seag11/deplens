@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import type { VersionInfo } from "../../src/packument.ts";
 import { installScript } from "../../src/rules/install-script.ts";
-import { daysAgo, defaultContext, hoursAgo, packumentOf, pkg, version, withPackument } from "../helpers.ts";
+import { daysAgo, defaultContext, hoursAgo, manifestOf, packumentOf, pkg, version, withPackument } from "../helpers.ts";
 
 const postinstall = { installScripts: { postinstall: "node install.js" } };
 
@@ -124,7 +124,7 @@ describe("DL001 install-script", () => {
     ) {
       return installScript.check(pkg({ version: "1.0.1", hasInstallScript: lockfileSaysScript }), {
         ...withPackument(packumentOf("some-lib", versions)),
-        tarballManifest: { name: "some-lib", version: "1.0.1", installScripts: tarballScripts },
+        tarballManifest: manifestOf({ version: "1.0.1", installScripts: tarballScripts }),
       });
     }
 

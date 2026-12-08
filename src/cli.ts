@@ -156,11 +156,15 @@ async function run(argv: readonly string[], io: Io, env: Environment): Promise<n
     values.base === undefined ? undefined : { lockfile: readFileAtMergeBase(dir, values.base, lockfile.name) };
 
   const config = readConfig(dir);
+  // The project's own package.json, for npm 12's allowScripts approvals.
+  const packageJsonPath = join(dir, "package.json");
+  const packageJson = existsSync(packageJsonPath) ? readFileSync(packageJsonPath, "utf8") : undefined;
 
   const report = await analyze({
     lockfile: lockfile.text,
     ...(base ? { base } : {}),
     ignore: config.ignore,
+    ...(packageJson !== undefined ? { packageJson } : {}),
     registries,
     ...(values.offline ? {} : { registry: env.createRegistry() }),
     now: env.now(),

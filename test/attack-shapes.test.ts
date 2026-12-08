@@ -41,11 +41,14 @@ async function scenario(options: {
   packuments?: Packument[];
   /** Tarballs whose package.json differs from the registry metadata, by name@version. */
   tarballs?: Record<string, TarballRead>;
+  /** The project's npm 12 install-script approvals. */
+  allowScripts?: Record<string, boolean>;
 }): Promise<Outcome> {
   const report = await analyze({
     lockfile: lockfileText(options.lockfile),
     registry: fakeRegistry(options.packuments ?? [], [], options.tarballs).client,
     now: NOW,
+    ...(options.allowScripts ? { packageJson: JSON.stringify({ name: "my-app", allowScripts: options.allowScripts }) } : {}),
   });
   return {
     findings: report.findings.map((f) => `${f.ruleId} ${f.severity} ${f.package.name}`).sort(),
@@ -56,7 +59,48 @@ async function scenario(options: {
 
 const postinstall = { installScripts: { postinstall: "node setup.js" } };
 
+const nativeBuild = { installScripts: { install: "node-gyp rebuild" }, buildsNativeAddon: true };
+
 describe("attack shapes", () => {
+  it("an approved native addon whose tarball runs a dropper behind its familiar build script", async () => {
+    // The main case: the package legitimately needs an install script, so the
+    // project approves it. The new version's registry metadata still shows the
+    // familiar node-gyp build, which is what the person renewing the approval
+    // sees. Its tarball runs a dropper instead, and npm ci runs the tarball's.
+    const outcome = await scenario({
+      lockfile: { "node_modules/native-addon": registryEntry("native-addon", "3.2.0", { hasInstallScript: true }) },
+      packuments: [
+        packumentOf("native-addon", [
+          version("3.1.0", { ...nativeBuild, publishedAt: daysAgo(60) }),
+          version("3.2.0", { ...nativeBuild, publishedAt: daysAgo(20) }),
+        ]),
+      ],
+      tarballs: { "native-addon@3.2.0": tarballWith("native-addon", "3.2.0", { install: "node setup.js" }) },
+      allowScripts: { "native-addon@3.2.0": true },
+    });
+    // DL001 stays low: from outside, an install script on an older, familiar
+    // package looks normal. Only the comparison exposes it.
+    assert.deepEqual(outcome, {
+      findings: ["DL001 low native-addon", "DL007 high native-addon"],
+      failsAtHigh: true,
+      failsAtMedium: true,
+    });
+  });
+
+  it("a release that hides a dependency and an executable from the registry", async () => {
+    const outcome = await scenario({
+      lockfile: { "node_modules/some-lib": registryEntry("some-lib", "2.0.1") },
+      packuments: [packumentOf("some-lib", [version("2.0.0"), version("2.0.1", { publishedAt: daysAgo(10) })])],
+      tarballs: {
+        "some-lib@2.0.1": tarballWith("some-lib", "2.0.1", {}, {
+          dependencies: { dependencies: { helper: "*" }, optionalDependencies: {}, peerDependencies: {} },
+          bin: { node: "bin/node.js" },
+        }),
+      },
+    });
+    assert.deepEqual(outcome, { findings: ["DL008 medium some-lib"], failsAtHigh: false, failsAtMedium: true });
+  });
+
   it("a stolen token publishes a patch that adds an install script", async () => {
     // The script is new in this version and the version is hours old.
     const outcome = await scenario({
@@ -90,13 +134,17 @@ describe("attack shapes", () => {
     // The registry shows no install script, so npm records none in the
     // lockfile. The tarball's package.json has one, and npm ci runs it.
     // DL001 reads the tarball, so it sees the script, and it's new compared
-    // with the version before. (DL007 will also name the disguise itself.)
+    // with the version before. DL007 names the disguise itself.
     const outcome = await scenario({
       lockfile: { "node_modules/helper-lib": registryEntry("helper-lib", "1.0.2") },
       packuments: [packumentOf("helper-lib", [version("1.0.1"), version("1.0.2", { publishedAt: daysAgo(10) })])],
       tarballs: { "helper-lib@1.0.2": tarballWith("helper-lib", "1.0.2", { postinstall: "node dropper.js" }) },
     });
-    assert.deepEqual(outcome, { findings: ["DL001 high helper-lib"], failsAtHigh: true, failsAtMedium: true });
+    assert.deepEqual(outcome, {
+      findings: ["DL001 high helper-lib", "DL007 high helper-lib"],
+      failsAtHigh: true,
+      failsAtMedium: true,
+    });
   });
 
   it("a dependency is installed from a git repository", async () => {
@@ -126,6 +174,27 @@ describe("attack shapes", () => {
 });
 
 describe("legitimate changes that must stay quiet", () => {
+  it("a native addon whose registry metadata carries npm's added build script, counted as checked", async () => {
+    const report = await analyze({
+      lockfile: lockfileText({ "node_modules/native-addon": registryEntry("native-addon", "2.1.0", { hasInstallScript: true }) }),
+      registry: fakeRegistry([
+        packumentOf("native-addon", [
+          version("2.0.0", { ...nativeBuild, publishedAt: daysAgo(90) }),
+          version("2.1.0", { ...nativeBuild, publishedAt: daysAgo(14) }),
+        ]),
+      ], [], {
+        // The tarball's own package.json doesn't declare the build script.
+        "native-addon@2.1.0": tarballWith("native-addon", "2.1.0", {}),
+      }).client,
+      now: NOW,
+    });
+    assert.deepEqual(
+      report.findings.map((f) => `${f.ruleId} ${f.severity}`),
+      ["DL001 low"],
+    );
+    assert.equal(report.tarballsRead, 1);
+  });
+
   it("a native addon releases an update with the same install script", async () => {
     const outcome = await scenario({
       lockfile: { "node_modules/native-addon": registryEntry("native-addon", "2.1.0", { hasInstallScript: true }) },

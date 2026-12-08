@@ -19,6 +19,12 @@ describe("parsePackument", () => {
       installScripts: { postinstall: "node install.js" },
       buildsNativeAddon: false,
       tarballUrl: "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz",
+      dependencies: {
+        dependencies: {},
+        optionalDependencies: { "@esbuild/linux-x64": "0.28.2" },
+        peerDependencies: {},
+      },
+      bin: {},
     });
   });
 
@@ -69,6 +75,8 @@ describe("parsePackument", () => {
         installScripts: {},
         buildsNativeAddon: false,
         tarballUrl: undefined,
+        dependencies: { dependencies: {}, optionalDependencies: {}, peerDependencies: {} },
+        bin: {},
       },
     ]);
   });

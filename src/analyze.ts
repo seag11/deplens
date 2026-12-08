@@ -13,6 +13,7 @@
  */
 
 import type { IgnoreRule } from "./config.ts";
+import { parseApprovals } from "./approvals.ts";
 import { changedPackages } from "./diff.ts";
 import { applyIgnores, unmatchedIgnores } from "./ignore.ts";
 import { LockfileError, parseLockfile } from "./lockfile.ts";
@@ -58,6 +59,11 @@ export interface AnalyzeInput {
    * moved to the report's `ignored` list instead of being dropped.
    */
   readonly ignore?: readonly IgnoreRule[];
+  /**
+   * The text of the project's own `package.json`, for npm 12's
+   * `allowScripts` approvals. Without it, approvals are treated as not used.
+   */
+  readonly packageJson?: string;
   /** The rules to run. Defaults to all of them; tests pass a subset. */
   readonly rules?: readonly Rule[];
 }
@@ -106,13 +112,14 @@ export async function analyze(input: AnalyzeInput): Promise<Report> {
     const read = await readTarballs(packages, packuments, registryHosts, input.registry);
     tarballs = read.manifests;
     tarballsRead = read.manifests.size;
-    if (read.unreadable.length > 0) warnings.push(unreadableWarning(read.unreadable));
+    warnings.push(...unreadableWarnings(read.unreadable));
   }
 
   const shared = {
     now: input.now ?? new Date(),
     registryHosts,
   };
+  const approvals = parseApprovals(input.packageJson);
 
   const findings: Finding[] = [];
   for (const pkg of packages) {
@@ -120,6 +127,7 @@ export async function analyze(input: AnalyzeInput): Promise<Report> {
       ...shared,
       packument: packuments.get(pkg.name),
       tarballManifest: tarballs.get(packageId(pkg)),
+      approved: approvals?.isApproved(pkg.name, pkg.version),
     };
     for (const rule of rules) {
       const match = rule.check(pkg, ctx);
@@ -259,14 +267,24 @@ function packageId(pkg: PackageNode): string {
   return `${pkg.name}@${pkg.version}`;
 }
 
-function unreadableWarning(unreadable: ReadonlyArray<{ id: string; reason: string }>): string {
-  const listed = unreadable
-    .slice(0, MAX_NAMES_IN_WARNING)
-    .map(({ id, reason }) => `${id} (${reason})`)
-    .join("; ");
-  const more = unreadable.length > MAX_NAMES_IN_WARNING ? `; and ${unreadable.length - MAX_NAMES_IN_WARNING} more` : "";
-  const subject = unreadable.length === 1 ? "1 package" : `${unreadable.length} packages`;
-  return `Couldn't read the tarball of ${subject}, so the install scripts it would run weren't checked: ${listed}${more}.`;
+/**
+ * One warning per reason, so many packages that failed the same way (such as
+ * a family of large platform binaries) read as one sentence, not a list of
+ * repeats.
+ */
+function unreadableWarnings(unreadable: ReadonlyArray<{ id: string; reason: string }>): string[] {
+  const byReason = new Map<string, string[]>();
+  for (const { id, reason } of unreadable) byReason.set(reason, [...(byReason.get(reason) ?? []), id]);
+
+  return [...byReason].map(([reason, ids]) => {
+    const listed = ids.slice(0, MAX_NAMES_IN_WARNING).join(", ");
+    const more = ids.length > MAX_NAMES_IN_WARNING ? ` and ${ids.length - MAX_NAMES_IN_WARNING} more` : "";
+    const subject =
+      ids.length === 1
+        ? "Couldn't read the tarball of 1 package, so its install scripts weren't checked against the registry"
+        : `Couldn't read the tarballs of ${ids.length} packages, so their install scripts weren't checked against the registry`;
+    return `${subject} (${reason}): ${listed}${more}.`;
+  });
 }
 
 function missingWarning(names: readonly string[]): string {

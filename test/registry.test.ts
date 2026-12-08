@@ -111,7 +111,8 @@ describe("HttpRegistryClient.tarballManifest", () => {
     const { fetch } = fakeFetch(tgz([{ name: "package/package.json", content: PACKAGE_JSON }]));
     const read = await client(fetch).tarballManifest(URL_);
     assert.ok("manifest" in read);
-    assert.deepEqual(read.manifest, { name: "some-lib", version: "1.0.0", installScripts: { postinstall: "node x.js" } });
+    assert.deepEqual(read.manifest.installScripts, { postinstall: "node x.js" });
+    assert.equal(read.manifest.name, "some-lib");
   });
 
   it("stops downloading once package.json has been read", async () => {

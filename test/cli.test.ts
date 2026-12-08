@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { EXIT_ERROR, EXIT_FINDINGS, EXIT_OK, main, type Environment } from "../src/cli.ts";
 import type { RegistryClient } from "../src/registry.ts";
-import { daysAgo, fakeRegistry, hoursAgo, NOW, packumentOf, version } from "./helpers.ts";
+import { daysAgo, fakeRegistry, hoursAgo, NOW, packumentOf, tarballWith, version } from "./helpers.ts";
 import { tempRepo, type TempRepo } from "./temp-repo.ts";
 
 const fixture = (name: string) => fileURLToPath(new URL(`fixtures/${name}`, import.meta.url));
@@ -60,7 +60,9 @@ describe("deplens scan", () => {
     // A quiet report still says what it checked.
     assert.equal(
       stdout,
-      "deplens: no findings in 1 package\n\nnote  Install scripts read from the tarballs of 1 package (what npm ci runs).\n",
+      "deplens: no findings in 1 package\n\n" +
+        "note  The tarball of 1 package was checked against its registry metadata\n" +
+        "      (install scripts, dependencies, executables).\n",
     );
   });
 
@@ -148,6 +150,26 @@ describe("deplens scan", () => {
       assert.equal(code, EXIT_ERROR);
       assert.match(stderr, /"origin\/main" isn't a commit in this repository/);
     });
+  });
+
+  it("reads install-script approvals from the project's package.json", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "deplens-approvals-"));
+    try {
+      copyFileSync(join(SCRIPT_ONLY, "package-lock.json"), join(dir, "package-lock.json"));
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "my-app", allowScripts: { "native-addon@3.1.0": true } }));
+      // The registry shows native-addon's usual script; its tarball runs another.
+      const registry = fakeRegistry(
+        [packumentOf("native-addon", [version("3.0.0", { installScripts: postinstall }), version("3.1.0", { installScripts: postinstall })])],
+        [],
+        { "native-addon@3.1.0": tarballWith("native-addon", "3.1.0", { postinstall: "node setup.js" }) },
+      ).client;
+      const { code, stdout } = await run(["scan", dir], registry);
+      assert.match(stdout, /DL007 hidden-install-script/);
+      assert.match(stdout, /Approved in allowScripts, but the tarball runs postinstall/);
+      assert.equal(code, EXIT_FINDINGS);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   describe(".deplens.json", () => {

@@ -32,6 +32,9 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
+      # npm's own behaviour that deplens is built around, checked against the
+      # npm this Node line ships (npm 10 on Node 22, npm 11 on 24 and 26).
+      - run: npm run check:npm
       - run: npm run build
 
       # Scan deplens's own lockfile with the build that was just made.

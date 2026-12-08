@@ -189,10 +189,13 @@ describe("analyze", () => {
       assert.deepEqual(report.warnings, ["Offline: skipped TEST needs-registry.", "Offline: package tarballs weren't read, so install scripts come from the lockfile only."]);
     });
 
-    it("says tarballs weren't read, even when no rule needs the registry", async () => {
-      // DL001 and DL002 both work offline; DL001 just can't read the tarball or escalate.
+    it("says which checks were skipped and that tarballs weren't read", async () => {
+      // DL001 and DL002 still run offline; DL001 just can't read the tarball or escalate.
       const report = await analyze({ lockfile: lockfileText({}) });
-      assert.deepEqual(report.warnings, ["Offline: package tarballs weren't read, so install scripts come from the lockfile only."]);
+      assert.deepEqual(report.warnings, [
+        "Offline: skipped DL007 hidden-install-script, DL008 manifest-mismatch.",
+        "Offline: package tarballs weren't read, so install scripts come from the lockfile only.",
+      ]);
       assert.equal(report.tarballsRead, undefined);
     });
   });
@@ -295,8 +298,27 @@ describe("analyze", () => {
         const report = await analyze({ lockfile: two, registry: registry.client, now: NOW });
         assert.equal(report.tarballsRead, 1);
         assert.deepEqual(report.warnings, [
-          "Couldn't read the tarball of 1 package, so the install scripts it would run weren't checked: " +
-            "big-lib@1.0.0 (its package.json isn't within the first 5 MB).",
+          "Couldn't read the tarball of 1 package, so its install scripts weren't checked against the registry " +
+            "(its package.json isn't within the first 5 MB): big-lib@1.0.0.",
+        ]);
+      });
+
+      it("groups packages that couldn't be read for the same reason into one warning", async () => {
+        const many = Object.fromEntries(
+          Array.from({ length: 7 }, (_, i) => [`node_modules/bin-${i}`, registryEntry(`bin-${i}`, "1.0.0")]),
+        );
+        const packuments = Array.from({ length: 7 }, (_, i) => packumentOf(`bin-${i}`, [version("1.0.0")]));
+        const tooLarge = { unreadable: "its package.json isn't within the first 5 MB" };
+        const tarballs = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`bin-${i}@1.0.0`, tooLarge]));
+        const report = await analyze({
+          lockfile: lockfileText(many),
+          registry: fakeRegistry(packuments, [], tarballs).client,
+          now: NOW,
+        });
+        assert.deepEqual(report.warnings, [
+          "Couldn't read the tarballs of 7 packages, so their install scripts weren't checked against the registry " +
+            "(its package.json isn't within the first 5 MB): bin-0@1.0.0, bin-1@1.0.0, bin-2@1.0.0, bin-3@1.0.0, " +
+            "bin-4@1.0.0 and 2 more.",
         ]);
       });
 
@@ -317,7 +339,10 @@ describe("analyze", () => {
         const { findings } = await analyze({ lockfile: hidden, registry: registry.client, now: NOW });
         assert.deepEqual(
           findings.map((f) => `${f.ruleId} ${f.severity} ${f.message}`),
-          ['DL001 high Runs postinstall "node dropper.js"; 1.0.1 didn\'t have one'],
+          [
+            'DL001 high Runs postinstall "node dropper.js"; 1.0.1 didn\'t have one',
+            'DL007 high The tarball runs postinstall "node dropper.js", which the registry doesn\'t show',
+          ],
         );
       });
     });

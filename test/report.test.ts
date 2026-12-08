@@ -79,7 +79,8 @@ describe("formatText", () => {
     assert.equal(
       text,
       "deplens: no findings in 14 packages\n\n" +
-        "note  Install scripts read from the tarballs of 14 packages (what npm ci runs).\n" +
+        "note  The tarballs of 14 packages were checked against their registry metadata\n" +
+        "      (install scripts, dependencies, executables).\n" +
         "note  A warning.\n",
     );
     // Nothing to say when no tarball was read.

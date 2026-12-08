@@ -1,7 +1,7 @@
 /** Builders that keep tests short: each test spells out only what it checks. */
 
 import type { Packument, VersionInfo } from "../src/packument.ts";
-import type { InstallScripts } from "../src/manifest.ts";
+import type { Dependencies, InstallScripts, Manifest } from "../src/manifest.ts";
 import type { RegistryClient, TarballRead } from "../src/registry.ts";
 import type { PackageNode, RuleContext } from "../src/types.ts";
 
@@ -43,8 +43,12 @@ export const defaultContext: RuleContext = {
   now: NOW,
   packument: undefined,
   tarballManifest: undefined,
+  approved: undefined,
   registryHosts: new Set(["registry.npmjs.org"]),
 };
+
+/** No dependencies in any field. */
+export const NO_DEPENDENCIES: Dependencies = { dependencies: {}, optionalDependencies: {}, peerDependencies: {} };
 
 /**
  * One version's registry metadata. By default: published 30 days ago, with
@@ -57,6 +61,20 @@ export function version(version: string, overrides: Partial<VersionInfo> = {}): 
     installScripts: {},
     buildsNativeAddon: false,
     tarballUrl: undefined,
+    dependencies: NO_DEPENDENCIES,
+    bin: {},
+    ...overrides,
+  };
+}
+
+/** A tarball's package.json: by default named some-lib@1.0.0, with nothing else declared. */
+export function manifestOf(overrides: Partial<Manifest> = {}): Manifest {
+  return {
+    name: "some-lib",
+    version: "1.0.0",
+    installScripts: {},
+    dependencies: NO_DEPENDENCIES,
+    bin: {},
     ...overrides,
   };
 }
@@ -104,15 +122,21 @@ export function fakeRegistry(
       if (override !== undefined) return override;
       const info = byName.get(name)?.versions.find((v) => v.version === version);
       if (info === undefined) return { unreadable: "not in the fake registry" };
-      return { manifest: { name, version, installScripts: info.installScripts }, bytesRead: 0 };
+      const { installScripts, dependencies, bin } = info;
+      return { manifest: manifestOf({ name, version, installScripts, dependencies, bin }), bytesRead: 0 };
     },
   };
   return { client, requests, tarballRequests };
 }
 
-/** A tarball whose package.json declares the given install scripts. */
-export function tarballWith(name: string, version: string, installScripts: InstallScripts): TarballRead {
-  return { manifest: { name, version, installScripts }, bytesRead: 0 };
+/** A tarball whose package.json declares the given install scripts (and, optionally, more). */
+export function tarballWith(
+  name: string,
+  version: string,
+  installScripts: InstallScripts,
+  more: Partial<Manifest> = {},
+): TarballRead {
+  return { manifest: manifestOf({ name, version, installScripts, ...more }), bytesRead: 0 };
 }
 
 /**

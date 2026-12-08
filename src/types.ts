@@ -83,6 +83,11 @@ export interface RuleContext {
    */
   readonly tarballManifest: Manifest | undefined;
   /**
+   * Whether the project's npm 12 `allowScripts` approves this version's
+   * install scripts. Undefined when the project doesn't use `allowScripts`.
+   */
+  readonly approved: boolean | undefined;
+  /**
    * Hostnames that packages may be downloaded from, such as
    * `registry.npmjs.org`. Anything else counts as an unusual source.
    */

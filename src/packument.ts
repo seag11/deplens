@@ -9,7 +9,14 @@
  */
 
 import { asString, isObject } from "./json.ts";
-import { readInstallScripts, type InstallScripts } from "./manifest.ts";
+import {
+  readBin,
+  readDependencies,
+  readInstallScripts,
+  type Dependencies,
+  type Executables,
+  type InstallScripts,
+} from "./manifest.ts";
 
 /** One published version. */
 export interface VersionInfo {
@@ -25,6 +32,10 @@ export interface VersionInfo {
   readonly buildsNativeAddon: boolean;
   /** Where the registry says the version's tarball is, if it says. */
   readonly tarballUrl: string | undefined;
+  /** The dependencies the registry lists for this version. These are what every client installs. */
+  readonly dependencies: Dependencies;
+  /** The executables the registry lists for this version. */
+  readonly bin: Executables;
 }
 
 export interface Packument {
@@ -41,13 +52,14 @@ export function parsePackument(json: unknown): Packument | undefined {
   if (!isObject(json) || !isObject(json["versions"])) return undefined;
   const times = isObject(json["time"]) ? json["time"] : {};
 
+  const name = asString(json["name"]) ?? "";
   const versions: VersionInfo[] = [];
   for (const [version, manifest] of Object.entries(json["versions"])) {
-    if (isObject(manifest)) versions.push(readVersion(version, manifest, times[version]));
+    if (isObject(manifest)) versions.push(readVersion(name, version, manifest, times[version]));
   }
   versions.sort(byPublishTime);
 
-  return { name: asString(json["name"]) ?? "", versions };
+  return { name, versions };
 }
 
 /** Finds a version's metadata. */
@@ -77,7 +89,7 @@ export function hasInstallScript(info: VersionInfo): boolean {
   return info.buildsNativeAddon || Object.keys(info.installScripts).length > 0;
 }
 
-function readVersion(version: string, manifest: Record<string, unknown>, time: unknown): VersionInfo {
+function readVersion(name: string, version: string, manifest: Record<string, unknown>, time: unknown): VersionInfo {
   const dist = isObject(manifest["dist"]) ? manifest["dist"] : {};
   return {
     version,
@@ -85,6 +97,8 @@ function readVersion(version: string, manifest: Record<string, unknown>, time: u
     installScripts: readInstallScripts(manifest),
     buildsNativeAddon: manifest["gypfile"] === true,
     tarballUrl: asString(dist["tarball"]),
+    dependencies: readDependencies(manifest),
+    bin: readBin(manifest, asString(manifest["name"]) ?? name),
   };
 }
 
