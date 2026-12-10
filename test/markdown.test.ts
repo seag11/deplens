@@ -47,7 +47,7 @@ describe("escapeMarkdown", () => {
   });
 
   it("makes control and invisible characters visible", () => {
-    assert.doesNotMatch(escapeMarkdown("a\u001b[31mb‮c"), /[\u001b‮]/);
+    assert.doesNotMatch(escapeMarkdown("a\u001b[31mb\u202Ec"), /[\u001b\u202E]/);
   });
 
   it("leaves letters, digits and spaces alone", () => {

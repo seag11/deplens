@@ -60,8 +60,10 @@ const LOCKFILE_NAMES = ["npm-shrinkwrap.json", "package-lock.json"];
 
 const USAGE = `Usage: deplens scan [dir] [options]
 
-Scans the npm lockfile in dir (default: the current folder) for supply chain
-risk signals. Findings to accept can be listed in dir/${CONFIG_FILE}.
+Checks the packages in the npm lockfile in dir (default: the current folder):
+that each tarball's install scripts, dependencies and executables match its
+registry metadata, and which packages run install scripts or come from an
+unusual source. Findings to accept can be listed in dir/${CONFIG_FILE}.
 
 Options:
   --base <git-ref>      Check only packages added or changed since the current

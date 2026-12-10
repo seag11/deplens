@@ -69,8 +69,7 @@ export function parseLockfile(text: string): Lockfile {
     entries.set(location, readEntry(location, raw));
   }
 
-  const rootName =
-    asString(doc["name"]) ?? entries.get("")?.name ?? "(project)";
+  const rootName = asString(doc["name"]) ?? entries.get("")?.name ?? "(project)";
   const paths = shortestPaths(entries, rootName);
 
   return { rootName, packages: collectPackages(entries, paths, rootName) };

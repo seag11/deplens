@@ -14,10 +14,10 @@ describe("printable", () => {
     ["tab\there", "tab\\u{9}here", "a tab"],
     ["nul\u0000del\u007f", "nul\\u{0}del\\u{7F}", "NUL and DEL"],
     ["c1\u009b", "c1\\u{9B}", "a C1 control (single-byte escape introducer)"],
-    ["evil‮txt.exe", "evil\\u{202E}txt.exe", "a right-to-left override"],
-    ["⁦isolate⁩", "\\u{2066}isolate\\u{2069}", "bidirectional isolates"],
-    ["zero​width", "zero\\u{200B}width", "a zero-width space"],
-    ["bom﻿", "bom\\u{FEFF}", "a byte order mark"],
+    ["evil\u202Etxt.exe", "evil\\u{202E}txt.exe", "a right-to-left override"],
+    ["\u2066isolate\u2069", "\\u{2066}isolate\\u{2069}", "bidirectional isolates"],
+    ["zero\u200Bwidth", "zero\\u{200B}width", "a zero-width space"],
+    ["bom\uFEFF", "bom\\u{FEFF}", "a byte order mark"],
     ["line para ", "line\\u{2028}para\\u{2029}", "line and paragraph separators"],
   ];
 
@@ -33,7 +33,7 @@ describe("printable", () => {
 });
 
 describe("formatText with hostile values", () => {
-  const HOSTILE = "\u001b[2K\r‮x​\nHIGH fake";
+  const HOSTILE = "\u001b[2K\r\u202Ex\u200B\nHIGH fake";
   const finding: Finding = {
     ruleId: "DL001",
     ruleName: "install-script",

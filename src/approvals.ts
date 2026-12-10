@@ -30,7 +30,7 @@ export function parseApprovals(packageJson: string | undefined): Approvals | und
   if (packageJson === undefined) return undefined;
   let json: unknown;
   try {
-    json = JSON.parse(packageJson.replace(/^﻿/, ""));
+    json = JSON.parse(packageJson.replace(/^\uFEFF/, ""));
   } catch {
     return undefined;
   }

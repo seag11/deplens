@@ -119,7 +119,7 @@ describe("compareManifests", () => {
     });
 
     it("a byte-order mark at the start of the tarball's package.json", () => {
-      const tarball = parseManifest('﻿{"name":"some-lib","version":"1.0.0"}')!;
+      const tarball = parseManifest('\uFEFF{"name":"some-lib","version":"1.0.0"}')!;
       assert.deepEqual(compareManifests("some-lib", version("1.0.0"), tarball), []);
     });
   });

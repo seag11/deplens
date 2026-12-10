@@ -54,7 +54,7 @@ export interface Manifest {
 export function parseManifest(text: string): Manifest | undefined {
   let json: unknown;
   try {
-    json = JSON.parse(text.replace(/^﻿/, ""));
+    json = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch {
     return undefined;
   }
@@ -85,9 +85,15 @@ export function readDependencies(manifest: Record<string, unknown>): Dependencie
   const read = (field: DependencyField) => {
     const value = manifest[field];
     if (!isObject(value)) return {};
-    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+    return Object.fromEntries(
+      Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
   };
-  return { dependencies: read("dependencies"), optionalDependencies: read("optionalDependencies"), peerDependencies: read("peerDependencies") };
+  return {
+    dependencies: read("dependencies"),
+    optionalDependencies: read("optionalDependencies"),
+    peerDependencies: read("peerDependencies"),
+  };
 }
 
 /**

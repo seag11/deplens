@@ -10,9 +10,9 @@
  *     why  A version published to the npm registry can never be changed...
  *     fix  Depend on a version published to the registry if one exists...
  *
- *     HIGH    left-pad@1.3.0
+ *     HIGH    example-utils@1.3.0
  *             Downloaded over unencrypted http: http://example.com/...
- *             via my-app > some-lib@2.0.0 > left-pad@1.3.0
+ *             via my-app > some-lib@2.0.0 > example-utils@1.3.0
  */
 
 import { findRule } from "../rules/index.ts";

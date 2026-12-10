@@ -18,7 +18,7 @@ describe("parseManifest", () => {
   });
 
   it("ignores a leading byte-order mark, as npm does", () => {
-    assert.equal(parseManifest('﻿{"name":"some-lib"}')?.name, "some-lib");
+    assert.equal(parseManifest('\uFEFF{"name":"some-lib"}')?.name, "some-lib");
   });
 
   it("returns undefined for anything that isn't a JSON object", () => {
