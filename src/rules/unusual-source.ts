@@ -22,7 +22,7 @@ export const unusualSource: Rule = {
     "hash, and npm runs their `prepare` script while installing them. A " +
     "download over plain http can be altered in transit. A tarball on " +
     "another server can be replaced by whoever controls that server. Without " +
-    "an integrity hash, npm can't detect tampering at all.",
+    "an integrity hash next to its URL, npm installs whatever that URL serves.",
 
   fix:
     "Depend on a version published to the registry if one exists. If you use " +
@@ -66,10 +66,16 @@ export const unusualSource: Rule = {
         };
 
       case "registry":
-        if (pkg.integrity !== undefined) return undefined;
+        // Without a `resolved` URL, npm fetches the version's metadata and
+        // checks the download against the hash published there, which is as
+        // safe as a hash in the lockfile. Some projects write lockfiles like
+        // this on purpose. With a `resolved` URL but no hash, npm installs
+        // whatever that URL serves without checking it (both verified in
+        // test/npm-behaviour.check.ts).
+        if (pkg.integrity !== undefined || pkg.resolved === undefined) return undefined;
         return {
           severity: "high",
-          message: "Has no integrity hash, so npm can't verify the download",
+          message: "Has no integrity hash, so npm installs whatever its URL serves without checking it",
           evidence: { source: "registry", integrity },
         };
     }

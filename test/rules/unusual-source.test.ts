@@ -29,6 +29,11 @@ describe("DL002 unusual-source", () => {
       expected: undefined,
     },
     {
+      name: "neither a resolved URL nor a hash, which npm checks against the registry's hash",
+      pkg: pkg({ resolved: undefined, integrity: undefined }),
+      expected: undefined,
+    },
+    {
       name: "git+ssh URL",
       pkg: pkg({ resolved: "git+ssh://git@github.com/user/repo.git#abc123", integrity: undefined }),
       expected: { severity: "medium", source: "git" },
