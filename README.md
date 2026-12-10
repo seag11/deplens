@@ -63,7 +63,7 @@ Like a pull request diff, `--base` compares against the point where the current 
 
 Online, deplens downloads each changed package's registry metadata (up to a few megabytes for packages with long histories) and reads the `package.json` inside its tarball, 8 requests at a time. It stops downloading a tarball as soon as that file has been read, which for most packages is within the first few kilobytes. A full scan of a 338-package project took 15 seconds.
 
-**Every report says what it checked**, such as "Install scripts read from the tarballs of 14 packages (what npm ci runs)", and lists anything it couldn't check, with the reason: metadata the registry couldn't provide, a tarball not yet downloadable, or a `package.json` that isn't within the first 5 MB of its tarball. Some packages that ship large platform binaries place it after the binary. A quiet report therefore means "checked", never "didn't look".
+**Every report says what it checked**, such as "Install scripts read from the tarballs of 14 packages (what npm ci runs)", and lists anything it couldn't check, with the reason: metadata the registry couldn't provide, a tarball not yet downloadable, or a `package.json` that isn't within the first 50 MB of its tarball. A quiet report therefore means "checked", never "didn't look".
 
 ## Running in CI
 
@@ -195,22 +195,22 @@ Measured in December 2026 with npm 11 and the real registry, using [`scripts/eva
 
 **Noise: a full scan of eight lockfiles** (every package, as on a first run without `--base`):
 
-| Project (commit) | Packages | Tarballs compared | Not read | DL007 / DL008 | Other findings | Downloaded (metadata + tarballs) | Time |
-|---|---:|---:|---:|---:|---|---:|---:|
-| TypeScript (`c567069`)¹ | 369 | 322 | 47 | 0 | 3 DL001 low | 121 + 366 MB | 24 s |
-| Playwright (`40a1456`) | 645 | 641 | 4 | 0 | 2 DL001 low | 148 + 148 MB | 15 s |
-| npm CLI (`6233734`)² | 1,005 | 761 | 21 | 0 | 2 DL001 low | 91 + 125 MB | 13 s |
-| Nest (`41d2d06`) | 1,419 | 1,408 | 11 | 0 | 7 DL001 low | 214 + 202 MB | 23 s |
-| socket.io (`e785643`) | 1,182 | 1,180 | 1 | 0 | 9 DL001 low, 1 DL002 medium³ | 138 + 138 MB | 16 s |
-| Node-RED (`74e5baa`) | 950 | 805 | 1 | 0 | 2 DL001 low, 1 DL002 medium³ | 105 + 141 MB | 14 s |
-| axios (`26fd9fd`) | 679 | 659 | 20 | 0 | 1 DL001 low | 130 + 121 MB | 14 s |
-| three.js (`ab9d9c0`) | 251 | 251 | 0 | 0 | 2 DL001 low | 57 + 17 MB | 5 s |
+| Project (commit) | Packages | Tarballs compared | DL007 / DL008 | Other findings | Downloaded (metadata + tarballs) | Time |
+|---|---:|---:|---:|---|---:|---:|
+| TypeScript (`c567069`)¹ | 369 | 369 | 0 | 3 DL001 low | 121 + 595 MB | 27 s |
+| Playwright (`40a1456`) | 645 | 645 | 0 | 2 DL001 low | 136 + 226 MB | 16 s |
+| npm CLI (`6233734`)² | 1,005 | 782 | 0 | 2 DL001 low | 97 + 206 MB | 15 s |
+| Nest (`41d2d06`) | 1,419 | 1,419 | 0 | 7 DL001 low | 236 + 244 MB | 25 s |
+| socket.io (`e785643`) | 1,182 | 1,181 | 0 | 9 DL001 low, 1 DL002 medium³ | 142 + 140 MB | 16 s |
+| Node-RED (`74e5baa`)² | 950 | 806 | 0 | 2 DL001 low, 1 DL002 medium³ | 106 + 144 MB | 14 s |
+| axios (`26fd9fd`) | 679 | 679 | 0 | 1 DL001 low | 129 + 195 MB | 15 s |
+| three.js (`ab9d9c0`) | 251 | 251 | 0 | 2 DL001 low | 57 + 17 MB | 5 s |
 
 ¹ Run with `--registry` for both of its registries, since about a third of its packages come from a mirror. Without that, DL002 correctly reports them as coming from an unknown host.
-² Packages bundled inside npm itself have no tarball of their own, so they aren't compared.
+² Both include npm, which ships about 140 packages bundled inside its own tarball. Bundled packages have no tarball of their own, so they aren't compared.
 ³ A dependency installed from a git repository, which is what DL002 is for.
 
-Across 6,027 tarballs compared there was no DL007 or DL008 finding. The DL001 findings are `low`: packages with an install script that isn't new. The evaluation led to one change in DL002. The npm CLI's lockfile leaves out both the URL and the hash for 534 packages on purpose, and npm then checks each download against the registry's own hash, so those entries are no longer flagged. An entry with a URL but no hash is still flagged, because `npm ci` installs whatever that URL serves without checking it.
+Every tarball was read, and across 6,132 of them there was no DL007 or DL008 finding. The DL001 findings are `low`: packages with an install script that isn't new. The evaluation led to one change in DL002. The npm CLI's lockfile leaves out both the URL and the hash for 534 packages on purpose, and npm then checks each download against the registry's own hash, so those entries are no longer flagged. An entry with a URL but no hash is still flagged, because `npm ci` installs whatever that URL serves without checking it.
 
 **Cost of a pull request with `--base`**, measured on five real dependency-update commits, each compared with its parent:
 
@@ -222,9 +222,9 @@ Across 6,027 tarballs compared there was no DL007 or DL008 finding. The DL001 fi
 | A group of dev dependencies bumped (axios) | 38 | 13.2 + 2.9 MB | 1.9 s |
 | An archive library updated (Node-RED) | 70 | 39.7 + 7.8 MB | 2.9 s |
 
-A tarball is usually abandoned once its `package.json` has been read: half of them within the first 10 KB, 95% within 0.4 MB. Most of the data downloaded is registry metadata, which holds every version a package has ever published.
+Downloads stop once `package.json` has been read, for half of all tarballs within the first 10 KB. Most of the data in a pull request is registry metadata, which holds every version a package has ever published.
 
-**What isn't read.** 105 of the 6,132 tarballs (1.7%) weren't read, because their `package.json` comes after a file larger than the 5 MB limit. Almost all are platform-specific native binaries, up to 36 MB compressed. Each is reported by name in a warning, never passed silently. Reading up to the limit and giving up accounts for about 525 MB of the 1,258 MB of tarballs downloaded in the full scans. A package can also be built to put its `package.json` late on purpose. It then shows up in that same warning, which is why the warning is worth reading.
+**Large tarballs.** Platform-specific native binaries usually put `package.json` after the binary, so they're read to the end: up to 36 MB compressed among the 313 measured. Reading stops at 50 MB per tarball; a tarball whose `package.json` comes later is reported by name in a warning, never passed silently. With an earlier 5 MB limit, 105 of these tarballs (1.7%) went unread; raising it to 50 MB added 40% to the tarball data of the full scans (1,258 to 1,766 MB) and about 3 seconds to the slowest. A pull request pays this only when it changes such a package. A package can also be built to put its `package.json` past the limit on purpose, so a warning about it is worth reading.
 
 **Detection.** The public 2023 proof-of-concept package raises DL001 and DL007 (`high`) and DL008 (wrong name and version, and a hidden dependency). [`test/attack-shapes.test.ts`](test/attack-shapes.test.ts) covers the attack shapes, including the main one: an approved native addon whose tarball runs a dropper while the registry shows its familiar build script.
 

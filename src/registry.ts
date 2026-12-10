@@ -56,11 +56,21 @@ export interface HttpRegistryOptions {
   readonly retryDelayMs?: number;
   /**
    * Most compressed bytes downloaded from one tarball while looking for its
-   * package.json. Defaults to 5 MB; past that the tarball is reported as
-   * unreadable rather than downloaded in full.
+   * package.json. Defaults to MAX_TARBALL_BYTES; past that the tarball is
+   * reported as unreadable rather than downloaded further.
    */
   readonly maxTarballBytes?: number;
 }
+
+/**
+ * Most compressed bytes read from one tarball while looking for its
+ * package.json. Reading stops as soon as it's found, usually within the first
+ * few kilobytes, so the limit only matters for tarballs that put it after a
+ * large file. Platform-specific native binaries do, and measure up to 36 MB
+ * (313 measured across eight popular projects, December 2026), so 50 MB
+ * reads all of them while still bounding the download from any one tarball.
+ */
+export const MAX_TARBALL_BYTES = 50_000_000;
 
 /** Longest Retry-After deplens honours, so a misbehaving server can't stall a scan. */
 const MAX_RETRY_DELAY_MS = 30_000;
@@ -82,7 +92,7 @@ export class HttpRegistryClient implements RegistryClient {
     this.#limit = createLimiter(options.concurrency ?? 8);
     this.#timeoutMs = options.timeoutMs ?? 30_000;
     this.#retryDelayMs = options.retryDelayMs ?? 1_000;
-    this.#maxTarballBytes = options.maxTarballBytes ?? 5_000_000;
+    this.#maxTarballBytes = options.maxTarballBytes ?? MAX_TARBALL_BYTES;
   }
 
   packument(name: string, registryUrl: string): Promise<Packument | undefined> {
@@ -215,7 +225,7 @@ function manifestRead(text: string, bytesRead: number): TarballRead {
   return manifest === undefined ? { unreadable: "its package.json isn't valid JSON" } : { manifest, bytesRead };
 }
 
-/** 5000000 → "5 MB", 50000 → "50 KB". */
+/** 50000000 → "50 MB", 50000 → "50 KB". */
 function formatBytes(bytes: number): string {
   return bytes >= 1_000_000 ? `${Math.round(bytes / 1_000_000)} MB` : `${Math.round(bytes / 1_000)} KB`;
 }

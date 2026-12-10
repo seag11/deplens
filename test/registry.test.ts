@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { randomBytes } from "node:crypto";
 
-import { HttpRegistryClient, packumentUrl, RegistryError } from "../src/registry.ts";
+import { HttpRegistryClient, MAX_TARBALL_BYTES, packumentUrl, RegistryError } from "../src/registry.ts";
 import { buildTgz, streamedResponse, type TarEntry } from "./tar-builder.ts";
 
 const PACKUMENT = { name: "some-lib", versions: { "1.0.0": {} }, time: { "1.0.0": "2026-01-01T00:00:00Z" } };
@@ -135,6 +135,18 @@ describe("HttpRegistryClient.tarballManifest", () => {
     const { fetch } = fakeFetch(streamedResponse(archive));
     const limited = new HttpRegistryClient({ fetch, retryDelayMs: 0, maxTarballBytes: 50_000 });
     assert.deepEqual(await limited.tarballManifest(URL_), { unreadable: "its package.json isn't within the first 50 KB" });
+  });
+
+  it("by default reads a package.json placed after a large binary, as platform packages do", async () => {
+    // Random bytes don't compress, so this is a 6 MB download: over the old 5 MB limit.
+    const archive = buildTgz([
+      { name: "package/bin/tool", content: randomBytes(6_000_000) },
+      { name: "package/package.json", content: PACKAGE_JSON },
+    ]);
+    const { fetch } = fakeFetch(streamedResponse(archive));
+    const read = await client(fetch).tarballManifest(URL_);
+    assert.ok("manifest" in read, JSON.stringify(read));
+    assert.ok(read.bytesRead > 6_000_000 && read.bytesRead <= MAX_TARBALL_BYTES);
   });
 
   it("reports a tarball that isn't there yet, without treating it as a failure", async () => {

@@ -293,13 +293,13 @@ describe("analyze", () => {
           "node_modules/big-lib": registryEntry("big-lib", "1.0.0"),
         });
         const registry = fakeRegistry([freshLib, packumentOf("big-lib", [version("1.0.0")])], [], {
-          "big-lib@1.0.0": { unreadable: "its package.json isn't within the first 5 MB" },
+          "big-lib@1.0.0": { unreadable: "its package.json isn't within the first 50 MB" },
         });
         const report = await analyze({ lockfile: two, registry: registry.client, now: NOW });
         assert.equal(report.tarballsRead, 1);
         assert.deepEqual(report.warnings, [
           "Couldn't read the tarball of 1 package, so its install scripts weren't checked against the registry " +
-            "(its package.json isn't within the first 5 MB): big-lib@1.0.0.",
+            "(its package.json isn't within the first 50 MB): big-lib@1.0.0.",
         ]);
       });
 
@@ -308,7 +308,7 @@ describe("analyze", () => {
           Array.from({ length: 7 }, (_, i) => [`node_modules/bin-${i}`, registryEntry(`bin-${i}`, "1.0.0")]),
         );
         const packuments = Array.from({ length: 7 }, (_, i) => packumentOf(`bin-${i}`, [version("1.0.0")]));
-        const tooLarge = { unreadable: "its package.json isn't within the first 5 MB" };
+        const tooLarge = { unreadable: "its package.json isn't within the first 50 MB" };
         const tarballs = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`bin-${i}@1.0.0`, tooLarge]));
         const report = await analyze({
           lockfile: lockfileText(many),
@@ -317,7 +317,7 @@ describe("analyze", () => {
         });
         assert.deepEqual(report.warnings, [
           "Couldn't read the tarballs of 7 packages, so their install scripts weren't checked against the registry " +
-            "(its package.json isn't within the first 5 MB): bin-0@1.0.0, bin-1@1.0.0, bin-2@1.0.0, bin-3@1.0.0, " +
+            "(its package.json isn't within the first 50 MB): bin-0@1.0.0, bin-1@1.0.0, bin-2@1.0.0, bin-3@1.0.0, " +
             "bin-4@1.0.0 and 2 more.",
         ]);
       });
