@@ -180,11 +180,20 @@ describe("HttpRegistryClient.tarballManifest", () => {
   });
 
   it("says when a request times out", async () => {
-    // A fetch that never answers, until the client's timeout aborts it.
+    // A fetch that never answers, until the client's timeout aborts it. A real
+    // request's open socket keeps Node running until then; the timeout's own
+    // timer doesn't, so this fake holds a timer open in its place. Without it,
+    // Node 22's test runner sees nothing left to wait for and cancels the test.
     const fetch = ((_url: string, init?: RequestInit) =>
-      new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)))) as typeof globalThis.fetch;
+      new Promise((_resolve, reject) => {
+        const open = setInterval(() => {}, 1_000);
+        init?.signal?.addEventListener("abort", () => {
+          clearInterval(open);
+          reject(init.signal?.reason);
+        });
+      })) as typeof globalThis.fetch;
     const impatient = new HttpRegistryClient({ fetch, timeoutMs: 20 });
-    await assert.rejects(impatient.packument("a", "https://registry.npmjs.org/"), { reason: "no answer within 0.02 s" });
+    await assert.rejects(impatient.tarballManifest(URL_), { reason: "no answer within 0.02 s" });
   });
 
   it("retries once when rate limited", async () => {
