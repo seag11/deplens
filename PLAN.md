@@ -74,7 +74,7 @@ Researched and measured before choosing (December 2026).
 | ID | Check | Status | Severity |
 |---|---|---|---|
 | DL001 | `install-script` | Built. Reads the tarball's scripts when online | low; high when the script is new or the version is fresh |
-| DL002 | `unusual-source` | Built | medium for git; high for http, another host or no integrity hash |
+| DL002 | `unusual-source` | Built | medium for git; high for http, another host or a registry URL without an integrity hash |
 | DL007 | `hidden-install-script` | Built | high |
 | DL008 | `manifest-mismatch` | Built | medium |
 
@@ -108,7 +108,7 @@ Things the registry shows but the tarball lacks are not flagged. Every client in
 
 **DL001 install-script** stays as it is: `low` for any install script, `high` when the version published just before had none or the version is less than 3 days old. Once tarballs are read, it uses the tarball's scripts, so it's accurate even when the registry is wrong.
 
-**DL002 unusual-source** stays as it is: a git repository (medium), plain http, a host that isn't a configured registry, or a registry package without an integrity hash (high). Local `file:` dependencies aren't flagged.
+**DL002 unusual-source** stays as it is: a git repository (medium), plain http, a host that isn't a configured registry, or a registry URL without an integrity hash (high). Local `file:` dependencies aren't flagged, and neither are entries with no URL and no hash, which npm checks against the registry's own hash (found in M4: the npm CLI's lockfile has 534 of them).
 
 ## Architecture
 
@@ -203,7 +203,12 @@ Each one is a complete stopping point.
    - **npm's behaviour, reproduced:** a local registry on 127.0.0.1 serving a mismatched package showed `npm install` running the registry's script and `npm ci` the tarball's, on npm 11.12 and npm 10.9. It's kept as `npm run check:npm` and runs in CI on every Node line, so a change in npm shows up as a failing check.
    - **Measured with the real implementation:** the 2023 proof-of-concept package raises DL001 and DL007 (`high`) and DL008 (wrong name and version, hidden dependency); a full scan of a 338-package project compared 318 tarballs with no DL007 or DL008 findings.
    - Warnings about unreadable tarballs are grouped by reason, so a family of large platform binaries reads as one sentence.
-4. **Evaluation (1 session).** The measurements above, in the README.
+4. **Evaluation (1 session). Done.** Full scans of eight popular open-source lockfiles and five real dependency-update commits with `--base`, published in the README's Evaluation section; `scripts/evaluate.ts` repeats them.
+   - **Noise:** 6,027 tarballs compared, no DL007 or DL008 finding. DL001 gave 28 `low` findings, and DL002 two true positives (git dependencies).
+   - **DL002 corrected:** the npm CLI's lockfile leaves out both URL and hash for 534 packages, which DL002 flagged `high`. Tested locally on npm 10 and 11: without a URL, `npm ci` checks the download against the registry's own hash; with a URL but no hash, it installs whatever the URL serves. Only the second is flagged now, and `npm run check:npm` covers both.
+   - **Cost:** a pull request checks 1–70 packages in 0.2–3 s, with 0.1–8 MB of tarballs; registry metadata dominates (one packument was 11 MB). A full scan takes 5–24 s.
+   - **Tarballs not read:** 105 of 6,132 (1.7%), almost all platform binaries with `package.json` after a file larger than 5 MB (they measure up to 36 MB). Reading to the cap and giving up is about 40% of the tarball bytes in full scans. Whether to raise the cap is still open (see Risks).
+   - **Mirrors:** one project resolves a third of its packages from a mirror; with `--registry` for both hosts it's clean.
 5. **Release (1 session).** A write-up in `docs/` explaining the gap, the npm 12 approval angle and the measurements, linked from the README; `SECURITY.md`; a tagged GitHub release. Then run it on the Bitbucket production app.
 
 **Built before the re-scope** (still in use): the lockfile parser with dependency paths, DL001 and DL002, the registry client, `--base` with merge-base comparison, `.deplens.json` ignores, text, JSON and Markdown reports with safe display of untrusted text, the architecture test, the GitHub Action, and the example GitLab and Bitbucket pipelines. Git history has the details.
@@ -229,7 +234,7 @@ Each one is a complete stopping point.
 - **The registry is fixed.** New disguised packages would stop, but old versions and private registries keep the check relevant, and it costs almost nothing to run.
 - **npm 12 becomes the default.** Unapproved hidden scripts are then blocked by npm itself, and the check's value concentrates on approved packages, which is where an attacker who needs install-time access would aim. The README should say this plainly.
 - **It almost never fires.** That's what a safety net does. Reporting what was verified keeps it from looking idle.
-- **Large tarballs.** Platform binaries can put `package.json` beyond the 5 MB cap. They're skipped and listed, and the cap can be raised.
+- **Large tarballs.** Platform binaries can put `package.json` beyond the 5 MB cap: 1.7% of tarballs in the evaluation, all listed by name in a warning. None of the 313 platform binaries measured was over 50 MB, so a 50 MB cap would read them all, at the cost of downloading each one whole. A package can also put `package.json` late on purpose, past any cap, so the warning has to stay visible whatever the cap is.
 - **Load on the registry.** Diff mode keeps requests to the changed packages, and the client keeps its cap on concurrent requests.
 - **Lockfile quirks** (workspaces, links, aliases). Mitigated by testing against real lockfiles.
 

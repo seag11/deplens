@@ -51,7 +51,7 @@ DL002 unusual-source
 
 Exit codes: `0` nothing at or above `--fail-on`, `1` at least one finding at or above it, `2` an error.
 
-**Which threshold?** The default, `high`, fails on an install script that's new in a version or on a version only days old, and on packages downloaded over plain http, from an unknown host or without an integrity hash. For pull requests, `--fail-on medium` is recommended: it also fails on dependencies installed from a git repository.
+**Which threshold?** The default, `high`, fails on an install script that's new in a version or on a version only days old, and on packages downloaded over plain http, from an unknown host or from a URL without an integrity hash. For pull requests, `--fail-on medium` is recommended: it also fails on dependencies installed from a git repository.
 
 **Settings that work alongside deplens.** Turn on your package manager's minimum release age (`min-release-age` in npm's `.npmrc`, in days; `minimumReleaseAge` in pnpm, in minutes), so brand-new versions wait a few days before they're installed. On npm 12, keep install-script approvals pinned to versions (the default), and review each approval rather than approving everything pending at once.
 
@@ -167,9 +167,9 @@ The package doesn't come from a trusted registry with an integrity hash:
 | Git repository | medium | No integrity hash, and npm runs the package's `prepare` script while installing it |
 | Plain `http://` | high | The download can be altered in transit |
 | Another host | high | Whoever controls that server can replace the tarball |
-| Registry, but no integrity hash | high | npm can't detect tampering |
+| Registry URL, but no integrity hash | high | `npm ci` installs whatever the URL serves without checking it |
 
-Local folders and tarballs (`file:`) are part of your project, so they aren't flagged. If you use a private registry, pass it with `--registry`.
+Local folders and tarballs (`file:`) are part of your project, so they aren't flagged. Neither is an entry with no URL and no hash, which some projects write on purpose: npm then checks the download against the hash in the registry's metadata (`npm run check:npm` confirms both cases). If you use a private registry, pass it with `--registry`.
 
 ### DL007 hidden-install-script
 
@@ -188,6 +188,45 @@ If your project uses npm 12's `allowScripts`, deplens reads it from your `packag
 The version's tarball declares something its registry metadata hides: a different name or version, a dependency, or an executable (which npm links into `node_modules/.bin`, where it can shadow a command). `medium`: no client installs a hidden dependency today, but a package whose description doesn't match its contents is a warning sign. Things the registry shows and the tarball lacks aren't flagged, since every client installs dependencies from the registry's list.
 
 **Harmless differences are allowed for.** Across 1,278 real packages, registry metadata and tarballs agreed in every case once these were normalised, so a finding is worth a look: `bin` written as a string, an object or with `./`; the `node-gyp rebuild` install script npm adds for native addons; optional dependencies that older publishing tools copied into `dependencies`; one dependency listed in two fields with different ranges; executables declared through `directories.bin`; and a byte-order mark at the start of `package.json`. A full scan of a 338-package project with the finished checks reported no DL007 or DL008 findings.
+
+## Evaluation
+
+Measured in December 2026 with npm 11 and the real registry, using [`scripts/evaluate.ts`](scripts/evaluate.ts). The lockfiles were taken from popular open-source projects at the commits listed.
+
+**Noise: a full scan of eight lockfiles** (every package, as on a first run without `--base`):
+
+| Project (commit) | Packages | Tarballs compared | Not read | DL007 / DL008 | Other findings | Downloaded (metadata + tarballs) | Time |
+|---|---:|---:|---:|---:|---|---:|---:|
+| TypeScript (`c567069`)¹ | 369 | 322 | 47 | 0 | 3 DL001 low | 121 + 366 MB | 24 s |
+| Playwright (`40a1456`) | 645 | 641 | 4 | 0 | 2 DL001 low | 148 + 148 MB | 15 s |
+| npm CLI (`6233734`)² | 1,005 | 761 | 21 | 0 | 2 DL001 low | 91 + 125 MB | 13 s |
+| Nest (`41d2d06`) | 1,419 | 1,408 | 11 | 0 | 7 DL001 low | 214 + 202 MB | 23 s |
+| socket.io (`e785643`) | 1,182 | 1,180 | 1 | 0 | 9 DL001 low, 1 DL002 medium³ | 138 + 138 MB | 16 s |
+| Node-RED (`74e5baa`) | 950 | 805 | 1 | 0 | 2 DL001 low, 1 DL002 medium³ | 105 + 141 MB | 14 s |
+| axios (`26fd9fd`) | 679 | 659 | 20 | 0 | 1 DL001 low | 130 + 121 MB | 14 s |
+| three.js (`ab9d9c0`) | 251 | 251 | 0 | 0 | 2 DL001 low | 57 + 17 MB | 5 s |
+
+¹ Run with `--registry` for both of its registries, since about a third of its packages come from a mirror. Without that, DL002 correctly reports them as coming from an unknown host.
+² Packages bundled inside npm itself have no tarball of their own, so they aren't compared.
+³ A dependency installed from a git repository, which is what DL002 is for.
+
+Across 6,027 tarballs compared there was no DL007 or DL008 finding. The DL001 findings are `low`: packages with an install script that isn't new. The evaluation led to one change in DL002. The npm CLI's lockfile leaves out both the URL and the hash for 534 packages on purpose, and npm then checks each download against the registry's own hash, so those entries are no longer flagged. An entry with a URL but no hash is still flagged, because `npm ci` installs whatever that URL serves without checking it.
+
+**Cost of a pull request with `--base`**, measured on five real dependency-update commits, each compared with its parent:
+
+| Change | Packages checked | Downloaded (metadata + tarballs) | Time |
+|---|---:|---:|---:|
+| One dev dependency bumped (axios) | 1 | 0.4 + 0.1 MB | 0.2 s |
+| `@types/node` bumped (Nest) | 1 | 11.2 + 0.3 MB | 0.5 s |
+| A linter with 19 platform binaries bumped (Nest) | 20 | 2.1 + 1.5 MB | 1.0 s |
+| A group of dev dependencies bumped (axios) | 38 | 13.2 + 2.9 MB | 1.9 s |
+| An archive library updated (Node-RED) | 70 | 39.7 + 7.8 MB | 2.9 s |
+
+A tarball is usually abandoned once its `package.json` has been read: half of them within the first 10 KB, 95% within 0.4 MB. Most of the data downloaded is registry metadata, which holds every version a package has ever published.
+
+**What isn't read.** 105 of the 6,132 tarballs (1.7%) weren't read, because their `package.json` comes after a file larger than the 5 MB limit. Almost all are platform-specific native binaries, up to 36 MB compressed. Each is reported by name in a warning, never passed silently. Reading up to the limit and giving up accounts for about 525 MB of the 1,258 MB of tarballs downloaded in the full scans. A package can also be built to put its `package.json` late on purpose. It then shows up in that same warning, which is why the warning is worth reading.
+
+**Detection.** The public 2023 proof-of-concept package raises DL001 and DL007 (`high`) and DL008 (wrong name and version, and a hidden dependency). [`test/attack-shapes.test.ts`](test/attack-shapes.test.ts) covers the attack shapes, including the main one: an approved native addon whose tarball runs a dropper while the registry shows its familiar build script.
 
 ## Portability
 
