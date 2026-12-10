@@ -40,9 +40,19 @@ export interface RegistryClient {
   tarballManifest(tarballUrl: string): Promise<TarballRead>;
 }
 
-/** A registry request failed. */
+/**
+ * A registry request failed. The message names the URL; `reason` says what
+ * went wrong without it, such as "the registry answered HTTP 503", so
+ * failures with the same cause can be reported together.
+ */
 export class RegistryError extends Error {
   override name = "RegistryError";
+  readonly reason: string;
+
+  constructor(reason: string, url: string, options?: ErrorOptions) {
+    super(`${reason} (${url})`, options);
+    this.reason = reason;
+  }
 }
 
 export interface HttpRegistryOptions {
@@ -100,16 +110,16 @@ export class HttpRegistryClient implements RegistryClient {
     return this.#limit(async () => {
       const response = await this.#fetchWithRetry(url);
       if (response.status === 404) return undefined;
-      if (!response.ok) throw new RegistryError(`${url} answered HTTP ${response.status}`);
+      if (!response.ok) throw new RegistryError(httpReason(response.status), url);
 
       let json: unknown;
       try {
         json = await response.json();
       } catch (error) {
-        throw new RegistryError(`${url} didn't return valid JSON: ${(error as Error).message}`);
+        throw new RegistryError("the registry didn't return valid JSON", url, { cause: error });
       }
       const packument = parsePackument(json);
-      if (packument === undefined) throw new RegistryError(`${url} didn't return package metadata`);
+      if (packument === undefined) throw new RegistryError("the registry didn't return package metadata", url);
       return packument;
     });
   }
@@ -134,7 +144,7 @@ export class HttpRegistryClient implements RegistryClient {
     // A just-published version can take a few minutes to reach the
     // registry's download servers.
     if (response.status === 404) return { unreadable: "the registry has no tarball at this address yet (HTTP 404)" };
-    if (!response.ok || response.body === null) throw new RegistryError(`${url} answered HTTP ${response.status}`);
+    if (!response.ok || response.body === null) throw new RegistryError(httpReason(response.status), url);
 
     const maxBytes = this.#maxTarballBytes;
     let bytesRead = 0;
@@ -161,7 +171,9 @@ export class HttpRegistryClient implements RegistryClient {
       return { unreadable: state.status === "not-found" ? state.reason : "the archive ended early" };
     } catch (error) {
       if (bytesRead > maxBytes) return { unreadable: `its package.json isn't within the first ${formatBytes(maxBytes)}` };
-      throw new RegistryError(`Couldn't read ${url}: ${(error as Error).message}`, { cause: error });
+      const notGzip = (error as NodeJS.ErrnoException).code === "Z_DATA_ERROR";
+      const reason = notGzip ? "the download isn't a gzip-compressed tarball" : this.#failureReason(error, "the download failed");
+      throw new RegistryError(reason, url, { cause: error });
     } finally {
       // Stop the download; most of the tarball is never needed.
       stop.abort();
@@ -192,9 +204,24 @@ export class HttpRegistryClient implements RegistryClient {
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
     } catch (error) {
-      throw new RegistryError(`Couldn't reach ${url}: ${(error as Error).message}`, { cause: error });
+      throw new RegistryError(this.#failureReason(error, "the registry couldn't be reached"), url, { cause: error });
     }
   }
+
+  /** Why a request or download failed: the timeout, or the underlying error. */
+  #failureReason(error: unknown, what: string): string {
+    if ((error as Error).name === "TimeoutError") return `no answer within ${this.#timeoutMs / 1000} s`;
+    return `${what}: ${(error as Error).message}`;
+  }
+}
+
+/**
+ * The reason for an HTTP error. A private registry that needs a login
+ * answers 401 or 403, and deplens doesn't send credentials, so say so.
+ */
+function httpReason(status: number): string {
+  const reason = `the registry answered HTTP ${status}`;
+  return status === 401 || status === 403 ? `${reason}; deplens doesn't send registry credentials` : reason;
 }
 
 /**

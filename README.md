@@ -44,7 +44,7 @@ DL002 unusual-source
 | `[dir]` | Folder containing `package-lock.json` or `npm-shrinkwrap.json` (default: current folder) |
 | `--base <git-ref>` | Check only packages that are new or changed since the current branch split from this ref, such as `origin/main` or a commit SHA. The base lockfile is read with git, so `dir` must be in a repository |
 | `--fail-on <severity>` | Exit with code 1 if any finding is at least `low`, `medium` or `high` (default: `high`) |
-| `--registry <url>` | A registry packages may come from. Repeat for several. Default: the public npm registry |
+| `--registry <url>` | A registry packages may come from. Repeat for several. Default: the public npm registry. deplens doesn't send credentials yet, so packages from a registry that needs a login get only the lockfile checks, with a warning saying why |
 | `--offline` | Don't contact the registry. Tarballs aren't read, so install scripts come from the lockfile only, and the report says so |
 | `--json` | Print the report as JSON |
 | `--markdown-file <path>` | Also write the report as Markdown to this file, for a CI job summary (such as `$GITHUB_STEP_SUMMARY`) or a pull request comment. Text that comes from packages or the registry is escaped, so a crafted package name or script can't add links, images or HTML to the page. Very long values are shortened and the report stays under 1 MiB, GitHub's limit for a job summary; anything left out is counted and listed in the normal output |

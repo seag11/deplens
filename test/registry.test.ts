@@ -69,13 +69,19 @@ describe("HttpRegistryClient", () => {
 
   it("doesn't retry other errors", async () => {
     const { fetch, urls } = fakeFetch(json({}, 401));
-    await assert.rejects(client(fetch).packument("private", "https://registry.npmjs.org/"), /HTTP 401/);
+    await assert.rejects(client(fetch).packument("private", "https://registry.npmjs.org/"), {
+      reason: "the registry answered HTTP 401; deplens doesn't send registry credentials",
+    });
     assert.equal(urls.length, 1);
   });
 
   it("reports network failures and unusable responses as RegistryError", async () => {
     const offline = fakeFetch(new TypeError("fetch failed"));
-    await assert.rejects(client(offline.fetch).packument("a", "https://registry.npmjs.org/"), /Couldn't reach/);
+    await assert.rejects(client(offline.fetch).packument("a", "https://registry.npmjs.org/"), {
+      name: "RegistryError",
+      reason: "the registry couldn't be reached: fetch failed",
+      message: "the registry couldn't be reached: fetch failed (https://registry.npmjs.org/a)",
+    });
 
     const notJson = fakeFetch(new Response("<html>", { status: 200 }));
     await assert.rejects(client(notJson.fetch).packument("a", "https://registry.npmjs.org/"), /valid JSON/);
@@ -167,7 +173,18 @@ describe("HttpRegistryClient.tarballManifest", () => {
 
   it("treats a response that isn't gzip as a registry error", async () => {
     const { fetch } = fakeFetch(new Response("<html>not a tarball</html>", { status: 200 }));
-    await assert.rejects(client(fetch).tarballManifest(URL_), RegistryError);
+    await assert.rejects(client(fetch).tarballManifest(URL_), {
+      name: "RegistryError",
+      reason: "the download isn't a gzip-compressed tarball",
+    });
+  });
+
+  it("says when a request times out", async () => {
+    // A fetch that never answers, until the client's timeout aborts it.
+    const fetch = ((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)))) as typeof globalThis.fetch;
+    const impatient = new HttpRegistryClient({ fetch, timeoutMs: 20 });
+    await assert.rejects(impatient.packument("a", "https://registry.npmjs.org/"), { reason: "no answer within 0.02 s" });
   });
 
   it("retries once when rate limited", async () => {

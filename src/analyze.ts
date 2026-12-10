@@ -19,7 +19,7 @@ import { applyIgnores, unmatchedIgnores } from "./ignore.ts";
 import { LockfileError, parseLockfile } from "./lockfile.ts";
 import type { Manifest } from "./manifest.ts";
 import { findVersion, type Packument } from "./packument.ts";
-import type { RegistryClient } from "./registry.ts";
+import { RegistryError, type RegistryClient } from "./registry.ts";
 import { RULES } from "./rules/index.ts";
 import { severityRank } from "./severity.ts";
 import { classifySource } from "./source.ts";
@@ -27,6 +27,9 @@ import type { Finding, PackageNode, Report, Rule, RuleContext } from "./types.ts
 
 /** The public npm registry, trusted unless other registries are given. */
 export const DEFAULT_REGISTRY = "https://registry.npmjs.org/";
+
+/** Why a package's registry metadata is missing when the registry answered 404. */
+const NOT_FOUND = "the registry doesn't have it, or doesn't show it without a login, which deplens doesn't send";
 
 /** At most this many package names are listed in a warning. */
 const MAX_NAMES_IN_WARNING = 5;
@@ -107,12 +110,12 @@ export async function analyze(input: AnalyzeInput): Promise<Report> {
   } else {
     const fetched = await fetchPackuments(packages, registries, registryHosts, input.registry);
     packuments = fetched.packuments;
-    if (fetched.missing.length > 0) warnings.push(missingWarning(fetched.missing));
+    warnings.push(...groupedWarnings(fetched.missing, METADATA_MISSING));
 
     const read = await readTarballs(packages, packuments, registryHosts, input.registry);
     tarballs = read.manifests;
     tarballsRead = read.manifests.size;
-    warnings.push(...unreadableWarnings(read.unreadable));
+    warnings.push(...groupedWarnings(read.unreadable, TARBALL_UNREADABLE));
   }
 
   const shared = {
@@ -174,15 +177,15 @@ function parseBaseLockfile(text: string): readonly PackageNode[] {
  * registry. Each is fetched from the registry the package was downloaded
  * from, or from the first configured registry if the lockfile doesn't say.
  *
- * Returns the packuments by name, and the names whose metadata couldn't be
- * fetched (an error, or a package the registry doesn't know).
+ * Returns the packuments by name, and the packages whose metadata couldn't
+ * be fetched, with the reason.
  */
 async function fetchPackuments(
   packages: readonly PackageNode[],
   registries: readonly string[],
   registryHosts: ReadonlySet<string>,
   client: RegistryClient,
-): Promise<{ packuments: Map<string, Packument>; missing: string[] }> {
+): Promise<{ packuments: Map<string, Packument>; missing: Problem[] }> {
   const urlByHost = new Map(registries.map((url) => [new URL(url).host, url]));
   const defaultRegistry = registries[0] ?? DEFAULT_REGISTRY;
 
@@ -199,14 +202,17 @@ async function fetchPackuments(
   const results = await Promise.allSettled(requests.map(([name, url]) => client.packument(name, url)));
 
   const packuments = new Map<string, Packument>();
-  const missing: string[] = [];
+  const missing: Problem[] = [];
   requests.forEach(([name], index) => {
     const result = results[index];
-    if (result?.status === "fulfilled" && result.value !== undefined) packuments.set(name, result.value);
-    else missing.push(name);
+    if (result?.status === "rejected") missing.push({ id: name, reason: failureReason(result.reason) });
+    // Some private registries answer 404, not 401, to a request without a
+    // login, so as not to reveal which packages exist.
+    else if (result?.value === undefined) missing.push({ id: name, reason: NOT_FOUND });
+    else packuments.set(name, result.value);
   });
 
-  return { packuments, missing: missing.sort() };
+  return { packuments, missing: missing.sort((a, b) => compareText(a.id, b.id)) };
 }
 
 function unmatchedWarning(ignore: IgnoreRule): string {
@@ -229,8 +235,8 @@ async function readTarballs(
   packuments: ReadonlyMap<string, Packument>,
   registryHosts: ReadonlySet<string>,
   client: RegistryClient,
-): Promise<{ manifests: Map<string, Manifest>; unreadable: Array<{ id: string; reason: string }> }> {
-  const unreadable: Array<{ id: string; reason: string }> = [];
+): Promise<{ manifests: Map<string, Manifest>; unreadable: Problem[] }> {
+  const unreadable: Problem[] = [];
   const urls = new Map<string, string>();
   for (const pkg of packages) {
     const id = packageId(pkg);
@@ -255,11 +261,11 @@ async function readTarballs(
       if ("manifest" in read) manifests.set(id, read.manifest);
       else unreadable.push({ id, reason: read.unreadable });
     } else {
-      unreadable.push({ id, reason: (result?.reason as Error | undefined)?.message ?? "unknown error" });
+      unreadable.push({ id, reason: failureReason(result?.reason) });
     }
   });
 
-  return { manifests, unreadable: unreadable.sort((a, b) => a.id.localeCompare(b.id)) };
+  return { manifests, unreadable: unreadable.sort((a, b) => compareText(a.id, b.id)) };
 }
 
 /** `some-lib@1.0.0`: the key for anything that belongs to one version. */
@@ -267,39 +273,65 @@ function packageId(pkg: PackageNode): string {
   return `${pkg.name}@${pkg.version}`;
 }
 
+/** A package that couldn't be fully checked, and why. */
+interface Problem {
+  readonly id: string;
+  readonly reason: string;
+}
+
+/** The start of a warning about `count` packages, saying what was skipped for them. */
+type WarningSubject = (count: number) => string;
+
+const METADATA_MISSING: WarningSubject = (count) =>
+  count === 1
+    ? "Couldn't get registry metadata for 1 package, so the checks that need it were skipped"
+    : `Couldn't get registry metadata for ${count} packages, so the checks that need it were skipped`;
+
+const TARBALL_UNREADABLE: WarningSubject = (count) =>
+  count === 1
+    ? "Couldn't read the tarball of 1 package, so its install scripts weren't checked against the registry"
+    : `Couldn't read the tarballs of ${count} packages, so their install scripts weren't checked against the registry`;
+
 /**
  * One warning per reason, so many packages that failed the same way (such as
- * a family of large platform binaries) read as one sentence, not a list of
- * repeats.
+ * a family of large platform binaries, or every package from a registry that
+ * needs a login) read as one sentence, not a list of repeats.
  */
-function unreadableWarnings(unreadable: ReadonlyArray<{ id: string; reason: string }>): string[] {
+function groupedWarnings(problems: readonly Problem[], subject: WarningSubject): string[] {
   const byReason = new Map<string, string[]>();
-  for (const { id, reason } of unreadable) byReason.set(reason, [...(byReason.get(reason) ?? []), id]);
+  for (const { id, reason } of problems) byReason.set(reason, [...(byReason.get(reason) ?? []), id]);
 
   return [...byReason].map(([reason, ids]) => {
     const listed = ids.slice(0, MAX_NAMES_IN_WARNING).join(", ");
     const more = ids.length > MAX_NAMES_IN_WARNING ? ` and ${ids.length - MAX_NAMES_IN_WARNING} more` : "";
-    const subject =
-      ids.length === 1
-        ? "Couldn't read the tarball of 1 package, so its install scripts weren't checked against the registry"
-        : `Couldn't read the tarballs of ${ids.length} packages, so their install scripts weren't checked against the registry`;
-    return `${subject} (${reason}): ${listed}${more}.`;
+    return `${subject(ids.length)} (${reason}): ${listed}${more}.`;
   });
 }
 
-function missingWarning(names: readonly string[]): string {
-  const listed = names.slice(0, MAX_NAMES_IN_WARNING).join(", ");
-  const more = names.length > MAX_NAMES_IN_WARNING ? ` and ${names.length - MAX_NAMES_IN_WARNING} more` : "";
-  const subject = names.length === 1 ? "1 package" : `${names.length} packages`;
-  return `Couldn't get registry metadata for ${subject} (${listed}${more}); registry checks were skipped for them.`;
+/**
+ * Why a registry request failed. A RegistryError's reason leaves out the URL,
+ * so failures with the same cause group together; anything else is a
+ * RegistryClient that broke its contract, reported by its message.
+ */
+function failureReason(error: unknown): string {
+  if (error instanceof RegistryError) return error.reason;
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** Highest severity first, then by rule, then by package, so output is stable. */
 function compareFindings(a: Finding, b: Finding): number {
   return (
     severityRank(b.severity) - severityRank(a.severity) ||
-    a.ruleId.localeCompare(b.ruleId) ||
-    a.package.name.localeCompare(b.package.name) ||
-    a.package.version.localeCompare(b.package.version)
+    compareText(a.ruleId, b.ruleId) ||
+    compareText(a.package.name, b.package.name) ||
+    compareText(a.package.version, b.package.version)
   );
+}
+
+/**
+ * Orders strings by code unit, not by locale, so reports come out in the same
+ * order on every machine.
+ */
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }

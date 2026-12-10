@@ -2,7 +2,7 @@
 
 import type { Packument, VersionInfo } from "../src/packument.ts";
 import type { Dependencies, InstallScripts, Manifest } from "../src/manifest.ts";
-import type { RegistryClient, TarballRead } from "../src/registry.ts";
+import { RegistryError, type RegistryClient, type TarballRead } from "../src/registry.ts";
 import type { PackageNode, RuleContext } from "../src/types.ts";
 
 /** The fixed "now" for every test that involves release ages. */
@@ -112,7 +112,7 @@ export function fakeRegistry(
   const client: RegistryClient = {
     async packument(name, registryUrl) {
       requests.push({ name, registryUrl });
-      if (failing.includes(name)) throw new Error(`fake failure for ${name}`);
+      if (failing.includes(name)) throw new RegistryError("the registry couldn't be reached: fetch failed", registryUrl);
       return byName.get(name);
     },
     async tarballManifest(url) {

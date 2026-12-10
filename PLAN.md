@@ -221,6 +221,7 @@ Each one is a complete stopping point.
 - pnpm and Yarn lockfiles, and pnpm's `allowBuilds` approvals.
 - SARIF output for GitHub code scanning.
 - **Publish to npm, once deplens has run in a production app for a while.** Before the first publish: an npm account with two-factor authentication and a dedicated alias email (maintainer emails are public in package metadata), trusted publishing from GitHub Actions with provenance and no long-lived tokens, and removing `"private": true`. `deplens` was free on npm on 2026-11-22; check again before publishing.
+- **Registry credentials** for private registries that need a login, read from the environment rather than from `.npmrc`, so a pull request can't redirect them. Until then such a registry answers 401, 403 or (to hide which packages exist) 404, and the warning says deplens doesn't send credentials.
 - Portability extension points, each small and kept at the edge: `--base-lockfile <path>` for CI without git history, detecting the CI platform to fill in `--base`, and output formats other platforms display natively.
 
 ## Non-goals

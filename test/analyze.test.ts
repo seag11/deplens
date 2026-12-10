@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { analyze } from "../src/analyze.ts";
+import { RegistryError, type RegistryClient } from "../src/registry.ts";
 import type { Rule } from "../src/types.ts";
 import {
   daysAgo,
@@ -265,8 +266,12 @@ describe("analyze", () => {
         report.findings.map((f) => `${f.ruleId} ${f.package.name}`),
         ["DL001 unreachable"],
       );
+      // One warning per reason, each listing its packages.
       assert.deepEqual(report.warnings, [
-        "Couldn't get registry metadata for 2 packages (unknown, unreachable); registry checks were skipped for them.",
+        "Couldn't get registry metadata for 1 package, so the checks that need it were skipped " +
+          "(the registry doesn't have it, or doesn't show it without a login, which deplens doesn't send): unknown.",
+        "Couldn't get registry metadata for 1 package, so the checks that need it were skipped " +
+          "(the registry couldn't be reached: fetch failed): unreachable.",
       ]);
     });
 
@@ -319,6 +324,25 @@ describe("analyze", () => {
           "Couldn't read the tarballs of 7 packages, so their install scripts weren't checked against the registry " +
             "(its package.json isn't within the first 50 MB): bin-0@1.0.0, bin-1@1.0.0, bin-2@1.0.0, bin-3@1.0.0, " +
             "bin-4@1.0.0 and 2 more.",
+        ]);
+      });
+
+      it("groups failed downloads by their cause, without each URL", async () => {
+        const two = lockfileText({
+          "node_modules/fresh-lib": registryEntry("fresh-lib", "2.0.0"),
+          "node_modules/big-lib": registryEntry("big-lib", "1.0.0"),
+        });
+        const { client } = fakeRegistry([freshLib, packumentOf("big-lib", [version("1.0.0")])]);
+        const failingDownloads: RegistryClient = {
+          packument: client.packument,
+          tarballManifest: async (url) => {
+            throw new RegistryError("the registry answered HTTP 503", url);
+          },
+        };
+        const report = await analyze({ lockfile: two, registry: failingDownloads, now: NOW });
+        assert.deepEqual(report.warnings, [
+          "Couldn't read the tarballs of 2 packages, so their install scripts weren't checked against the registry " +
+            "(the registry answered HTTP 503): big-lib@1.0.0, fresh-lib@2.0.0.",
         ]);
       });
 
