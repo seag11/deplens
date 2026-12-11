@@ -77,6 +77,7 @@ Researched and measured before choosing (December 2026).
 | DL002 | `unusual-source` | Built | medium for git; high for http, another host or a registry URL without an integrity hash |
 | DL007 | `hidden-install-script` | Built | high |
 | DL008 | `manifest-mismatch` | Built | medium |
+| DL009 | `ambiguous-tarball` | Built | high |
 
 DL003 `typosquat`, DL004 `recent-release`, DL005 `new-publisher` and DL006 `provenance-dropped` were retired in milestone 1 of the re-scope. Retired IDs are never reused.
 
@@ -93,6 +94,8 @@ The message says whether the project has approved this package's scripts:
 - a `bin` executable, which is linked into `node_modules/.bin` and can shadow a command.
 
 Things the registry shows but the tarball lacks are not flagged. Every client installs dependencies from the registry's list, so reviewers see what gets installed. `medium` because no client installs a hidden dependency today; it fails CI under the recommended `--fail-on medium` for pull requests, but not under the default `high`.
+
+**DL009 ambiguous-tarball (high).** The tarball is built so that tools can disagree about which `package.json` it holds. npm unpacks every entry and installs the last `package.json`, so a decoy that matches the registry can come first. `tar.ts` reads the whole archive by the rules of npm's tar library and reports anything npm's publish command never writes: a second `package.json`, an unusual path for it, headers npm skips, a stray end-of-archive marker or data after it, pax headers that change sizes or types, unknown entry types, truncation. An archive with no `package.json` at all (such as an error page) is unreadable instead, since npm installs none from it either.
 
 **Normalisation rules** (each measured on real packages, each with a test):
 
@@ -209,12 +212,24 @@ Each one is a complete stopping point.
    - **Cost:** a pull request checks 1–70 packages in 0.2–3 s, with 0.1–8 MB of tarballs; registry metadata dominates (one packument was 11 MB). A full scan takes 5–24 s.
    - **Tarball cap raised from 5 to 50 MB:** at 5 MB, 105 of 6,132 tarballs (1.7%) went unread, almost all platform binaries with `package.json` after the binary (up to 36 MB among the 313 measured). At 50 MB all are read, for 40% more tarball data in full scans (1,258 to 1,766 MB) and about 3 s on the slowest; a pull request pays it only when it changes such a package. The cap is a named constant; a CLI flag can follow if someone needs a different one.
    - **Mirrors:** one project resolves a third of its packages from a mirror; with `--registry` for both hosts it's clean.
+
+   **4a. Scripts that install scripts call (½–1 session).** An install script can run another script from the same `package.json`, so the hidden code can sit one step away. For example, both sides show `postinstall: "npm run setup"`, but the tarball's `setup` differs from the registry's. DL007 compares only the three install hooks, so it misses this, although it's the same manifest confusion.
+   - **Prove it first:** add a case to `npm run check:npm`, a local package whose `postinstall` runs `npm run setup` and whose `setup` differs between registry and tarball, to confirm `npm ci` runs the tarball's.
+   - **Follow the references:** from each install hook, find `npm run <name>` (and `npm run-script`, `yarn <name>`, `pnpm run <name>`), add that script and its `pre<name>` and `post<name>` hooks, and repeat for what they call. Compare every script reached, as DL007 does for the hooks, and say which hook ran it ("the tarball's setup, run by postinstall, runs …").
+   - **Only follow references, not every script:** harmless mismatches in unrelated scripts such as `test` occur in real packages, and flagging them would cost the zero-false-positive record.
+   - Tests, the README's DL007 section, and a rerun of the evaluation to confirm it's still quiet.
+
+   **4b. Decoy package.json files (1 session). Done.** Found in code review: the reader stopped at the first top-level `package.json`, but npm unpacks every entry and the last one wins. A tarball with a decoy that matches the registry, then a second `package.json` with another script, passed DL007 while `npm ci` ran the second (reproduced on npm 10.9 and 11.12; `other/package.json`, `package/./package.json` and, on macOS, `x/PACKAGE.json` all replace `package/package.json`).
+   - **Read the whole archive by npm's rules:** `tar.ts` follows npm's tar library (which paths unpack where, which headers are skipped, where the archive ends) and the registry client sniffs gzip, zstd and uncompressed tar as npm does. Anything that lets tools disagree is DL009, `high`.
+   - **Checked against npm itself:** `npm run check:npm` now unpacks 2,000 generated archives with the running npm's own tar and fails if deplens ever reads a different `package.json`, and compares the path rules with npm's on 100,000 generated paths. It also confirms that npm installs the last copy, and that `npm ci` runs a tarball's script only when the registry metadata announces one (`hasInstallScript`).
+   - **Cost:** reading to the end can't stop early. Re-measured on three projects: no ambiguous tarball among 1,736, and tarball data up 30–180% (three.js 17 → 47 MB, axios 195 → 394 MB). The largest change is a pull request bumping a linter with 19 platform binaries, which put `package.json` before the binary: 1.5 → 123 MB, 1 → 12 s.
 5. **Release (1 session).** A write-up in `docs/` explaining the gap, the npm 12 approval angle and the measurements, linked from the README; `SECURITY.md`; a tagged GitHub release. Then run it on the Bitbucket production app.
 
 **Built before the re-scope** (still in use): the lockfile parser with dependency paths, DL001 and DL002, the registry client, `--base` with merge-base comparison, `.deplens.json` ignores, text, JSON and Markdown reports with safe display of untrusted text, the architecture test, the GitHub Action, and the example GitLab and Bitbucket pipelines. Git history has the details.
 
 ## Later
 
+- **Read tarballs from npm's cache** when CI has already downloaded them: npm stores each tarball under its integrity hash, which the lockfile records, so deplens could read it there and download only what's missing. That would remove most of the cost of reading whole tarballs.
 - **Approval help:** a command that lists the packages awaiting approval with the script each tarball really contains, and what changed since the last approved version, for use before `npm approve-scripts`.
 - **Code-change review:** report new capabilities (network, child processes, `eval`, scrambled code) that a dependency update adds to its normal code. It reuses the tarball pipeline from milestone 2, and catches malicious code this focus doesn't.
 - `main`, `exports`, `os`, `cpu` and `engines` in the comparison.

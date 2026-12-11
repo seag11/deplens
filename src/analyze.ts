@@ -99,7 +99,7 @@ export async function analyze(input: AnalyzeInput): Promise<Report> {
   }
 
   let packuments = new Map<string, Packument>();
-  let tarballs = new Map<string, Manifest>();
+  let tarballs: TarballReads = { manifests: new Map(), ambiguous: new Map() };
   let tarballsRead: number | undefined;
   if (input.registry === undefined) {
     const skipped = rules.filter((rule) => rule.needsRegistry);
@@ -113,8 +113,8 @@ export async function analyze(input: AnalyzeInput): Promise<Report> {
     warnings.push(...groupedWarnings(fetched.missing, METADATA_MISSING));
 
     const read = await readTarballs(packages, packuments, registryHosts, input.registry);
-    tarballs = read.manifests;
-    tarballsRead = read.manifests.size;
+    tarballs = read;
+    tarballsRead = read.manifests.size + read.ambiguous.size;
     warnings.push(...groupedWarnings(read.unreadable, TARBALL_UNREADABLE));
   }
 
@@ -129,7 +129,8 @@ export async function analyze(input: AnalyzeInput): Promise<Report> {
     const ctx: RuleContext = {
       ...shared,
       packument: packuments.get(pkg.name),
-      tarballManifest: tarballs.get(packageId(pkg)),
+      tarballManifest: tarballs.manifests.get(packageId(pkg)),
+      tarballAmbiguity: tarballs.ambiguous.get(packageId(pkg)),
       approved: approvals?.isApproved(pkg.name, pkg.version),
     };
     for (const rule of rules) {
@@ -225,7 +226,8 @@ function unmatchedWarning(ignore: IgnoreRule): string {
  * Reads the package.json in the tarball of each package that came from a
  * registry and whose registry metadata was found. (When the metadata is
  * missing, a warning already covers the package, and its tarball would
- * likely fail the same way.) Keyed by name@version.
+ * likely fail the same way.) Keyed by name@version, with the tarballs built
+ * in a way that makes their package.json ambiguous kept apart.
  *
  * The tarball is the one npm installs: the lockfile's `resolved` URL, or
  * where the registry says it is when the lockfile leaves that out.
@@ -235,7 +237,7 @@ async function readTarballs(
   packuments: ReadonlyMap<string, Packument>,
   registryHosts: ReadonlySet<string>,
   client: RegistryClient,
-): Promise<{ manifests: Map<string, Manifest>; unreadable: Problem[] }> {
+): Promise<TarballReads & { unreadable: Problem[] }> {
   const unreadable: Problem[] = [];
   const urls = new Map<string, string>();
   for (const pkg of packages) {
@@ -254,18 +256,28 @@ async function readTarballs(
   const results = await Promise.allSettled(requests.map(([, url]) => client.tarballManifest(url)));
 
   const manifests = new Map<string, Manifest>();
+  const ambiguous = new Map<string, readonly string[]>();
   requests.forEach(([id], index) => {
     const result = results[index];
     if (result?.status === "fulfilled") {
       const read = result.value;
       if ("manifest" in read) manifests.set(id, read.manifest);
+      else if ("ambiguous" in read) ambiguous.set(id, read.ambiguous);
       else unreadable.push({ id, reason: read.unreadable });
     } else {
       unreadable.push({ id, reason: failureReason(result?.reason) });
     }
   });
 
-  return { manifests, unreadable: unreadable.sort((a, b) => compareText(a.id, b.id)) };
+  return { manifests, ambiguous, unreadable: unreadable.sort((a, b) => compareText(a.id, b.id)) };
+}
+
+/** What was read from tarballs, by name@version. */
+interface TarballReads {
+  /** The package.json each tarball installs. */
+  readonly manifests: Map<string, Manifest>;
+  /** Why a tarball's package.json is ambiguous, for tarballs where it is. */
+  readonly ambiguous: Map<string, readonly string[]>;
 }
 
 /** `some-lib@1.0.0`: the key for anything that belongs to one version. */

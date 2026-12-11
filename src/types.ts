@@ -79,9 +79,16 @@ export interface RuleContext {
   readonly packument: Packument | undefined;
   /**
    * The `package.json` inside this version's tarball: what `npm ci` actually
-   * installs. Undefined when offline, or when the tarball couldn't be read.
+   * installs. Undefined when offline, when the tarball couldn't be read, or
+   * when its package.json is ambiguous.
    */
   readonly tarballManifest: Manifest | undefined;
+  /**
+   * Set when this version's tarball is built in a way normal publishing never
+   * produces, which can make tools disagree about its package.json: the
+   * reasons why. Undefined otherwise.
+   */
+  readonly tarballAmbiguity: readonly string[] | undefined;
   /**
    * Whether the project's npm 12 `allowScripts` approves this version's
    * install scripts. Undefined when the project doesn't use `allowScripts`.

@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { randomBytes } from "node:crypto";
+import { gzipSync, zstdCompressSync } from "node:zlib";
 
 import { HttpRegistryClient, MAX_TARBALL_BYTES, packumentUrl, RegistryError } from "../src/registry.ts";
-import { buildTgz, streamedResponse, type TarEntry } from "./tar-builder.ts";
+import { buildTar, buildTgz, streamedResponse, type TarEntry } from "./tar-builder.ts";
 
 const PACKUMENT = { name: "some-lib", versions: { "1.0.0": {} }, time: { "1.0.0": "2026-01-01T00:00:00Z" } };
 
@@ -121,7 +122,7 @@ describe("HttpRegistryClient.tarballManifest", () => {
     assert.equal(read.manifest.name, "some-lib");
   });
 
-  it("stops downloading once package.json has been read", async () => {
+  it("reads to the end of the archive, where a later package.json would replace the first", async () => {
     // Random bytes can't be compressed away, so the tarball really is large.
     const archive = buildTgz([
       { name: "package/package.json", content: PACKAGE_JSON },
@@ -130,20 +131,43 @@ describe("HttpRegistryClient.tarballManifest", () => {
     const { fetch } = fakeFetch(streamedResponse(archive));
     const read = await client(fetch).tarballManifest(URL_);
     assert.ok("manifest" in read);
-    assert.ok(read.bytesRead < archive.length / 4, `downloaded ${read.bytesRead} of ${archive.length} bytes`);
+    assert.equal(read.bytesRead, archive.length);
   });
 
-  it("reports a package.json beyond the size limit as unreadable", async () => {
+  it("reports a tarball with two package.json files as ambiguous", async () => {
+    const decoy = JSON.stringify({ name: "some-lib", version: "1.0.0" });
+    const { fetch } = fakeFetch(
+      tgz([
+        { name: "package/package.json", content: decoy },
+        { name: "package/package.json", content: PACKAGE_JSON },
+      ]),
+    );
+    const read = await client(fetch).tarballManifest(URL_);
+    assert.ok("ambiguous" in read, JSON.stringify(read));
+    assert.deepEqual(read.ambiguous, ["it contains 2 package.json files, and npm installs the last"]);
+  });
+
+  it("reads zstd-compressed and uncompressed tarballs, as npm does", async () => {
+    const tar = buildTar([{ name: "package/package.json", content: PACKAGE_JSON }]);
+    for (const [format, bytes] of [["zstd", zstdCompressSync(tar)], ["uncompressed", tar]] as const) {
+      const { fetch } = fakeFetch(streamedResponse(new Uint8Array(bytes), 7));
+      const read = await client(fetch).tarballManifest(URL_);
+      assert.ok("manifest" in read, `${format}: ${JSON.stringify(read)}`);
+      assert.deepEqual(read.manifest.installScripts, { postinstall: "node x.js" });
+    }
+  });
+
+  it("reports a tarball beyond the size limit as unreadable", async () => {
     const archive = buildTgz([
-      { name: "package/blob.bin", content: randomBytes(200_000) },
       { name: "package/package.json", content: PACKAGE_JSON },
+      { name: "package/blob.bin", content: randomBytes(200_000) },
     ]);
     const { fetch } = fakeFetch(streamedResponse(archive));
     const limited = new HttpRegistryClient({ fetch, retryDelayMs: 0, maxTarballBytes: 50_000 });
-    assert.deepEqual(await limited.tarballManifest(URL_), { unreadable: "its package.json isn't within the first 50 KB" });
+    assert.deepEqual(await limited.tarballManifest(URL_), { unreadable: "the tarball is larger than 50 KB" });
   });
 
-  it("by default reads a package.json placed after a large binary, as platform packages do", async () => {
+  it("by default reads a tarball with a large binary in it, as platform packages have", async () => {
     // Random bytes don't compress, so this is a 6 MB download: over the old 5 MB limit.
     const archive = buildTgz([
       { name: "package/bin/tool", content: randomBytes(6_000_000) },
@@ -171,11 +195,32 @@ describe("HttpRegistryClient.tarballManifest", () => {
     assert.deepEqual(await client(fetch).tarballManifest(URL_), { unreadable: "the archive has no top-level package.json" });
   });
 
-  it("treats a response that isn't gzip as a registry error", async () => {
-    const { fetch } = fakeFetch(new Response("<html>not a tarball</html>", { status: 200 }));
+  it("reports a download that isn't a tarball, such as an error page", async () => {
+    const { fetch } = fakeFetch(new Response(`<html>${" ".repeat(1_000)}</html>`, { status: 200 }));
+    assert.deepEqual(await client(fetch).tarballManifest(URL_), { unreadable: "the download isn't a tar archive" });
+  });
+
+  it("reports corrupt compressed data", async () => {
+    const archive = new Uint8Array(gzipSync(buildTar([{ name: "package/package.json", content: PACKAGE_JSON }])));
+    archive.fill(0xff, 20, 60);
+    const { fetch } = fakeFetch(streamedResponse(archive));
+    assert.deepEqual(await client(fetch).tarballManifest(URL_), { unreadable: "its compressed data is corrupt" });
+  });
+
+  it("treats a download that fails partway as a registry error", async () => {
+    const archive = buildTgz([{ name: "package/blob.bin", content: randomBytes(100_000) }]);
+    let sent = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent) return controller.error(new Error("connection reset"));
+        controller.enqueue(archive.slice(0, 30_000));
+        sent = true;
+      },
+    });
+    const { fetch } = fakeFetch(new Response(body, { status: 200 }));
     await assert.rejects(client(fetch).tarballManifest(URL_), {
       name: "RegistryError",
-      reason: "the download isn't a gzip-compressed tarball",
+      reason: "the download failed: connection reset",
     });
   });
 

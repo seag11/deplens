@@ -10,12 +10,13 @@
  */
 
 import type { Rule } from "../types.ts";
+import { ambiguousTarball } from "./ambiguous-tarball.ts";
 import { hiddenInstallScript } from "./hidden-install-script.ts";
 import { installScript } from "./install-script.ts";
 import { manifestMismatch } from "./manifest-mismatch.ts";
 import { unusualSource } from "./unusual-source.ts";
 
-export const RULES: readonly Rule[] = [installScript, unusualSource, hiddenInstallScript, manifestMismatch];
+export const RULES: readonly Rule[] = [installScript, unusualSource, hiddenInstallScript, manifestMismatch, ambiguousTarball];
 
 /** Looks up a rule by its ID, such as `DL001`. */
 export function findRule(id: string): Rule | undefined {

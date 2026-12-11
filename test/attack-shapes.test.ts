@@ -1,6 +1,7 @@
 /**
- * End-to-end scenarios: one per attack shape seen in real npm compromises,
- * plus legitimate changes that must stay quiet.
+ * End-to-end scenarios: one per attack shape deplens is meant to catch,
+ * from real npm compromises and from published proofs of concept, plus
+ * legitimate changes that must stay quiet.
  *
  * Each scenario records which rules fire and whether CI fails at the default
  * threshold (`--fail-on high`) and at the threshold recommended for pull
@@ -82,6 +83,30 @@ describe("attack shapes", () => {
     // package looks normal. Only the comparison exposes it.
     assert.deepEqual(outcome, {
       findings: ["DL001 low native-addon", "DL007 high native-addon"],
+      failsAtHigh: true,
+      failsAtMedium: true,
+    });
+  });
+
+  it("an approved native addon whose tarball hides a second package.json behind one that matches the registry", async () => {
+    // A tool that reads the first package.json in the tarball sees the
+    // familiar build script, matching the registry. npm unpacks both and
+    // installs the second, which runs a dropper.
+    const outcome = await scenario({
+      lockfile: { "node_modules/native-addon": registryEntry("native-addon", "3.2.0", { hasInstallScript: true }) },
+      packuments: [
+        packumentOf("native-addon", [
+          version("3.1.0", { ...nativeBuild, publishedAt: daysAgo(60) }),
+          version("3.2.0", { ...nativeBuild, publishedAt: daysAgo(20) }),
+        ]),
+      ],
+      tarballs: {
+        "native-addon@3.2.0": { ambiguous: ["it contains 2 package.json files, and npm installs the last"], bytesRead: 0 },
+      },
+      allowScripts: { "native-addon@3.2.0": true },
+    });
+    assert.deepEqual(outcome, {
+      findings: ["DL001 low native-addon", "DL009 high native-addon"],
       failsAtHigh: true,
       failsAtMedium: true,
     });

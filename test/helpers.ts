@@ -43,6 +43,7 @@ export const defaultContext: RuleContext = {
   now: NOW,
   packument: undefined,
   tarballManifest: undefined,
+  tarballAmbiguity: undefined,
   approved: undefined,
   registryHosts: new Set(["registry.npmjs.org"]),
 };

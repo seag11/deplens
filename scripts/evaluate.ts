@@ -39,9 +39,8 @@ if (project === undefined || lockfilePath === undefined) {
 // Count what's downloaded. Packument responses are read in full; the registry
 // usually sends them compressed without a Content-Length, so their size is
 // measured from a copy of the body (uncompressed, so an upper bound on what
-// crossed the network). Tarballs are usually abandoned early, so their bodies
-// are counted as the client pulls them: that covers the tarballs that
-// couldn't be read too, which are read up to the size limit first.
+// crossed the network). Tarball bodies are counted as the client pulls them,
+// which covers the tarballs that couldn't be read too, up to the size limit.
 let metadataBytes = 0;
 let metadataRequests = 0;
 let tarballBytes = 0;
@@ -68,15 +67,16 @@ const countingFetch: typeof fetch = async (input, init) => {
 
 const client = new HttpRegistryClient({ fetch: countingFetch });
 const unreadable: Record<string, number> = {};
-// How far into each readable tarball its package.json was found, to judge
-// the size limit: a lower one wastes less on tarballs that can't be read.
-const foundAfter: number[] = [];
+const ambiguous: Record<string, number> = {};
+// The size of each tarball read, to judge the size limit.
+const sizes: number[] = [];
 const countingClient = {
   packument: client.packument.bind(client),
   async tarballManifest(url: string) {
     const read = await client.tarballManifest(url);
     if ("unreadable" in read) unreadable[read.unreadable] = (unreadable[read.unreadable] ?? 0) + 1;
-    else foundAfter.push(read.bytesRead);
+    else sizes.push(read.bytesRead);
+    if ("ambiguous" in read) for (const reason of read.ambiguous) ambiguous[reason] = (ambiguous[reason] ?? 0) + 1;
     return read;
   },
 };
@@ -103,16 +103,17 @@ const result = {
   tarballsCompared: report.tarballsRead ?? 0,
   findings,
   unreadable,
+  ambiguous,
   metadataRequests,
   metadataMB: round(metadataBytes / 1e6),
   tarballRequests,
   tarballMB: round(tarballBytes / 1e6),
-  packageJsonFoundWithinMB: percentiles(foundAfter),
+  tarballSizeMB: percentiles(sizes),
   seconds: round(seconds),
-  // Every DL007 and DL008 finding in full: on clean projects any of these
-  // would be a false positive (or a real discovery) worth reading.
+  // Every DL007, DL008 and DL009 finding in full: on clean projects any of
+  // these would be a false positive (or a real discovery) worth reading.
   coreFindings: report.findings
-    .filter((finding) => finding.ruleId === "DL007" || finding.ruleId === "DL008")
+    .filter((finding) => ["DL007", "DL008", "DL009"].includes(finding.ruleId))
     .map((finding) => `${finding.ruleId} ${finding.package.name}@${finding.package.version}: ${finding.message}`),
   warnings: report.warnings,
 };

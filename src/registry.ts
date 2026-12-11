@@ -6,18 +6,23 @@
  * test touches the network.
  */
 
-import { Readable } from "node:stream";
+import { pipeline, Readable, type Transform } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { createGunzip } from "node:zlib";
+import { createGunzip, createZstdDecompress } from "node:zlib";
 
 import { parseManifest, type Manifest } from "./manifest.ts";
 import { parsePackument, type Packument } from "./packument.ts";
-import { PackageJsonFinder } from "./tar.ts";
+import { PackageJsonReader, type TarResult } from "./tar.ts";
 
 /** The result of reading a tarball's package.json. */
 export type TarballRead =
-  /** The package.json was read; `bytesRead` is how much of the tarball was downloaded. */
+  /** The package.json npm installs was read; `bytesRead` is the size of the download. */
   | { readonly manifest: Manifest; readonly bytesRead: number }
+  /**
+   * The archive is built in a way normal publishing never produces, which can
+   * make tools disagree about its package.json. `reasons` says how.
+   */
+  | { readonly ambiguous: readonly string[]; readonly bytesRead: number }
   /** It couldn't be read, for an expected reason worth reporting (not a failure of the registry). */
   | { readonly unreadable: string };
 
@@ -32,8 +37,9 @@ export interface RegistryClient {
   packument(name: string, registryUrl: string): Promise<Packument | undefined>;
 
   /**
-   * Reads the package.json inside the tarball at `tarballUrl`, downloading
-   * only as much of the tarball as that takes.
+   * Reads the package.json that npm would install from the tarball at
+   * `tarballUrl`. That takes the whole archive: a later copy of package.json
+   * replaces an earlier one.
    *
    * @throws RegistryError if the registry can't be reached or answers with an error.
    */
@@ -65,20 +71,17 @@ export interface HttpRegistryOptions {
   /** Wait before the single retry when the registry gives no Retry-After. Defaults to 1 second. */
   readonly retryDelayMs?: number;
   /**
-   * Most compressed bytes downloaded from one tarball while looking for its
-   * package.json. Defaults to MAX_TARBALL_BYTES; past that the tarball is
-   * reported as unreadable rather than downloaded further.
+   * Most bytes downloaded from one tarball. Defaults to MAX_TARBALL_BYTES;
+   * a larger tarball is reported as unreadable rather than downloaded further.
    */
   readonly maxTarballBytes?: number;
 }
 
 /**
- * Most compressed bytes read from one tarball while looking for its
- * package.json. Reading stops as soon as it's found, usually within the first
- * few kilobytes, so the limit only matters for tarballs that put it after a
- * large file. Platform-specific native binaries do, and measure up to 36 MB
- * (313 measured across eight popular projects, December 2026), so 50 MB
- * reads all of them while still bounding the download from any one tarball.
+ * Most bytes downloaded from one tarball. The largest tarballs are
+ * platform-specific native binaries, which measure up to 36 MB (313 measured
+ * across eight popular projects, December 2026), so 50 MB reads all of them
+ * while still bounding the download from any one tarball.
  */
 export const MAX_TARBALL_BYTES = 50_000_000;
 
@@ -129,14 +132,8 @@ export class HttpRegistryClient implements RegistryClient {
   }
 
   /**
-   * Streams a tarball through gzip decompression into the tar reader, and
-   * stops downloading as soon as the package.json has been read.
-   *
-   * This uses Node's zlib streams, not the web DecompressionStream: in
-   * Node, DecompressionStream pulls in the whole download before producing
-   * its first output, which would defeat stopping early. Node streams apply
-   * back-pressure, so only a little more than the start of the tarball is
-   * downloaded (measured: 9 of 123 chunks of a 2 MB tarball).
+   * Streams a tarball through decompression into the tar reader, to the end
+   * of the archive. Nothing but the package.json is kept in memory.
    */
   async #readTarball(url: string): Promise<TarballRead> {
     const stop = new AbortController();
@@ -148,37 +145,37 @@ export class HttpRegistryClient implements RegistryClient {
 
     const maxBytes = this.#maxTarballBytes;
     let bytesRead = 0;
+    let downloadError: unknown;
     // The DOM and Node type definitions describe the same web stream differently.
-    const source = Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>);
-    const gunzip = source.pipe(createGunzip());
-    source.on("data", (chunk: Uint8Array) => {
-      bytesRead += chunk.length;
-      if (bytesRead > maxBytes) source.destroy(new Error("size limit"));
-    });
-    // pipe() doesn't pass errors on, so a failed or cancelled download must
-    // end the decompression too, or the loop below would wait forever.
-    source.on("error", (error) => gunzip.destroy(error));
-
-    const finder = new PackageJsonFinder();
-    try {
-      for await (const chunk of gunzip) {
-        const state = finder.push(chunk as Uint8Array);
-        if (state.status === "found") return manifestRead(state.text, bytesRead);
-        if (state.status === "not-found") return { unreadable: state.reason };
+    const body = Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>);
+    async function* download(): AsyncGenerator<Uint8Array> {
+      try {
+        for await (const chunk of body) {
+          bytesRead += (chunk as Uint8Array).length;
+          if (bytesRead > maxBytes) throw new Error("size limit");
+          yield chunk as Uint8Array;
+        }
+      } catch (error) {
+        downloadError = error;
+        throw error;
       }
-      const state = finder.end();
-      if (state.status === "found") return manifestRead(state.text, bytesRead);
-      return { unreadable: state.status === "not-found" ? state.reason : "the archive ended early" };
+    }
+
+    const reader = new PackageJsonReader();
+    try {
+      for await (const chunk of decompress(download())) {
+        const result = reader.push(chunk);
+        if (result.status !== "reading") return tarballRead(result, bytesRead);
+      }
+      return tarballRead(reader.end(), bytesRead);
     } catch (error) {
-      if (bytesRead > maxBytes) return { unreadable: `its package.json isn't within the first ${formatBytes(maxBytes)}` };
-      const notGzip = (error as NodeJS.ErrnoException).code === "Z_DATA_ERROR";
-      const reason = notGzip ? "the download isn't a gzip-compressed tarball" : this.#failureReason(error, "the download failed");
-      throw new RegistryError(reason, url, { cause: error });
+      if (bytesRead > maxBytes) return { unreadable: `the tarball is larger than ${formatBytes(maxBytes)}` };
+      if (downloadError === undefined) return { unreadable: "its compressed data is corrupt" };
+      throw new RegistryError(this.#failureReason(downloadError, "the download failed"), url, { cause: error });
     } finally {
-      // Stop the download; most of the tarball is never needed.
+      // Stop downloading once the archive has ended, or reading failed.
       stop.abort();
-      source.destroy();
-      gunzip.destroy();
+      body.destroy();
     }
   }
 
@@ -246,10 +243,60 @@ function retryDelay(response: Response, fallbackMs: number): number {
   return Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds * 1000, MAX_RETRY_DELAY_MS) : fallbackMs;
 }
 
-/** The result for a package.json that was found: parsed, or unreadable if it isn't valid JSON. */
-function manifestRead(text: string, bytesRead: number): TarballRead {
-  const manifest = parseManifest(text);
-  return manifest === undefined ? { unreadable: "its package.json isn't valid JSON" } : { manifest, bytesRead };
+const GZIP_MAGIC = [0x1f, 0x8b];
+const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd];
+
+/**
+ * The tar bytes of a download. Like npm's tar, it decides from the first
+ * four bytes: gzip, zstd (which npm 10 and 11 accept), or otherwise an
+ * uncompressed archive. (npm's tar can also read brotli, but only when told
+ * to, and npm never tells it to for a package.)
+ */
+async function* decompress(download: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+  const chunks = download[Symbol.asyncIterator]();
+  const head: Uint8Array[] = [];
+  let headLength = 0;
+  while (headLength < ZSTD_MAGIC.length) {
+    const next = await chunks.next();
+    if (next.done) break;
+    head.push(next.value);
+    headLength += next.value.length;
+  }
+  const start = Buffer.concat(head);
+  const startsWith = (magic: number[]) => magic.every((byte, index) => start[index] === byte);
+  const decompressor: Transform | undefined = startsWith(GZIP_MAGIC)
+    ? createGunzip()
+    : startsWith(ZSTD_MAGIC)
+      ? createZstdDecompress()
+      : undefined;
+
+  async function* whole(): AsyncGenerator<Uint8Array> {
+    yield start;
+    yield* { [Symbol.asyncIterator]: () => chunks };
+  }
+  if (decompressor === undefined) {
+    yield* whole();
+    return;
+  }
+  // pipeline() passes a failed download on to the decompressor, and tears
+  // both down if reading stops early.
+  for await (const chunk of pipeline(Readable.from(whole()), decompressor, () => {})) yield chunk as Uint8Array;
+}
+
+/** The result of reading a tarball, from the tar reader's verdict. */
+function tarballRead(result: TarResult, bytesRead: number): TarballRead {
+  switch (result.status) {
+    case "found": {
+      const manifest = parseManifest(result.text);
+      return manifest === undefined ? { unreadable: "its package.json isn't valid JSON" } : { manifest, bytesRead };
+    }
+    case "ambiguous":
+      return { ambiguous: result.reasons, bytesRead };
+    case "not-found":
+      return { unreadable: result.reason };
+    case "reading":
+      return { unreadable: "the archive ended early" };
+  }
 }
 
 /** 50000000 → "50 MB", 50000 → "50 KB". */

@@ -2,13 +2,18 @@
 
 Make sure the npm install scripts you approve are the ones that run.
 
-Every npm package describes itself twice: in the registry's metadata, which the npm website, review tools and install-script approval prompts read, and in the `package.json` inside its published tarball, which is part of what actually runs. The registry checks that the two agree on the package's name and version, and nothing else. A package can show a familiar install script, or none, in its metadata and ship a different one in its tarball. Reviewers approve what they see, and `npm ci` runs what's in the tarball.
+Every npm package describes itself twice: in the registry's metadata, which the npm website, review tools and install-script approval prompts read, and in the `package.json` inside its published tarball, which is part of what actually runs. The registry checks that the two agree on the package's name and version, and nothing else. A package can show a familiar install script in its metadata and ship a different one in its tarball. Reviewers approve what they see, and `npm ci` runs what's in the tarball.
 
 deplens checks the dependencies a change brings in: what runs when they're installed, and where they come from. Each finding says what it saw, why that matters, and what to do about it.
 
-**Status: early.** deplens reads `package-lock.json` (lockfileVersion 2 and 3), compares the `package.json` inside each changed dependency's tarball with its registry metadata (DL007, DL008), flags install scripts (DL001) and unusual package sources (DL002), reads npm 12's install-script approvals, can check only what changed since a git ref, accepts known findings through `.deplens.json`, and runs in CI as a GitHub Action. Measurements and a release are next; see [PLAN.md](PLAN.md).
+**Status: early.** deplens reads `package-lock.json` (lockfileVersion 2 and 3), compares the `package.json` inside each changed dependency's tarball with its registry metadata (DL007, DL008), flags tarballs built to show tools a different `package.json` from the one npm installs (DL009), flags install scripts (DL001) and unusual package sources (DL002), reads npm 12's install-script approvals, can check only what changed since a git ref, accepts known findings through `.deplens.json`, and runs in CI as a GitHub Action. Measurements and a release are next; see [PLAN.md](PLAN.md).
 
-**Why the comparison matters.** We reproduced this locally with npm 10 and 11: for a package whose registry metadata and tarball declare different install scripts, `npm install` runs the registry's script and `npm ci` runs the tarball's. Reviewers, approval prompts and tools that read the registry see the first; CI runs the second. `npm run check:npm` repeats the experiment against your own npm.
+**Why the comparison matters.** We reproduced this locally with npm 10 and 11: for a package whose registry metadata and tarball declare different install scripts, `npm install` runs the registry's script and `npm ci` runs the tarball's. Reviewers, approval prompts and tools that read the registry see the first; CI runs the second. Two more details matter, and both held in every test:
+
+- `npm ci` runs a tarball's install script only when the registry metadata announces one, which npm records in the lockfile as `hasInstallScript`. A script hidden in a package whose metadata shows no install script at all didn't run. deplens reports it anyway (DL007), since the disguise is deliberate either way.
+- npm unpacks every file in a tarball, in order, so when a tarball holds two `package.json` files, the last one is installed. A tool that reads the first checks a decoy. deplens reads the whole tarball by npm's rules, and reports a tarball built this way (DL009).
+
+`npm run check:npm` repeats these experiments against your own npm.
 
 ## Usage
 
@@ -61,9 +66,9 @@ Like a pull request diff, `--base` compares against the point where the current 
 
 **Output is safe to display.** Package names and scripts come from lockfiles and the registry, which other people control. Every output format shows control characters (such as terminal escape sequences and carriage returns) and invisible characters (such as right-to-left overrides) as visible escapes like `\u{1B}`, so a crafted value can't hide a line, fake a result or reorder text in your terminal, CI log or job summary.
 
-Online, deplens downloads each changed package's registry metadata (up to a few megabytes for packages with long histories) and reads the `package.json` inside its tarball, 8 requests at a time. It stops downloading a tarball as soon as that file has been read, which for most packages is within the first few kilobytes. A full scan of a 338-package project took 15 seconds.
+Online, deplens downloads each changed package's registry metadata (up to a few megabytes for packages with long histories) and reads the `package.json` inside its tarball, 8 requests at a time. Each tarball is read to the end, since a later `package.json` would replace an earlier one; most are a few kilobytes, and platform-specific binaries can be tens of megabytes. A full scan of three.js's 251 packages took 10 seconds.
 
-**Every report says what it checked**, such as "Install scripts read from the tarballs of 14 packages (what npm ci runs)", and lists anything it couldn't check, with the reason: metadata the registry couldn't provide, a tarball not yet downloadable, or a `package.json` that isn't within the first 50 MB of its tarball. A quiet report therefore means "checked", never "didn't look".
+**Every report says what it checked**, such as "Install scripts read from the tarballs of 14 packages (what npm ci runs)", and lists anything it couldn't check, with the reason: metadata the registry couldn't provide, a tarball not yet downloadable, or a tarball larger than 50 MB. A quiet report therefore means "checked", never "didn't look".
 
 ## Running in CI
 
@@ -142,6 +147,7 @@ An entry matches on the rule ID, the package's real name (for an `npm:` alias, t
 | DL002 | unusual-source | lockfile | medium or high |
 | DL007 | hidden-install-script | registry and tarball | high |
 | DL008 | manifest-mismatch | registry and tarball | medium |
+| DL009 | ambiguous-tarball | tarball | high |
 
 The test suite includes a scenario for each attack shape deplens is meant to catch, recording what is caught at each threshold, and also the shapes it doesn't catch yet.
 
@@ -189,11 +195,32 @@ The version's tarball declares something its registry metadata hides: a differen
 
 **Harmless differences are allowed for.** Across 1,278 real packages, registry metadata and tarballs agreed in every case once these were normalised, so a finding is worth a look: `bin` written as a string, an object or with `./`; the `node-gyp rebuild` install script npm adds for native addons; optional dependencies that older publishing tools copied into `dependencies`; one dependency listed in two fields with different ranges; executables declared through `directories.bin`; and a byte-order mark at the start of `package.json`. A full scan of a 338-package project with the finished checks reported no DL007 or DL008 findings.
 
+### DL009 ambiguous-tarball
+
+The version's tarball is built so that tools can disagree about which `package.json` it holds. npm unpacks every file in a tarball and installs the last `package.json`, so a tarball can put a decoy that matches the registry first and the one that runs after it. A tool that stops at the first copy, or reads the archive by slightly different rules, then checks the decoy. Always `high`.
+
+deplens reads tarballs by the rules of npm's own tar library: which paths unpack to the package's `package.json` (such as `other/package.json`, `package/./package.json` or, on Windows, `package\package.json`), which entries are skipped, and where the archive ends. Differential tests compare it with npm 10's and 11's own extraction on thousands of generated archives. Rather than relying on every tool agreeing about an archive built by hand, it also reports structures npm's publish command never writes:
+
+- more than one `package.json`, or one stored under an unusual path;
+- a header npm's tar skips (a bad checksum, an unreadable number, a file with a link target);
+- an end-of-archive marker with more entries after it, or data after the end;
+- pax headers that change an entry's size or type, or set a path for every entry;
+- an entry of an unknown type, or an archive that ends partway through a file.
+
+```
+HIGH    native-addon@3.2.0
+        Approved in allowScripts, but its tarball can show tools a different
+        package.json from the one npm installs: it contains 2 package.json files,
+        and npm installs the last
+```
+
+A download that isn't a tar archive at all, or has no `package.json`, is reported as unreadable instead: npm installs no `package.json` from it either. None of the 1,736 real tarballs read again for the evaluation below was ambiguous.
+
 ## Evaluation
 
 Measured in December 2026 with npm 11 and the real registry, using [`scripts/evaluate.ts`](scripts/evaluate.ts). The lockfiles were taken from popular open-source projects at the commits listed.
 
-**Noise: a full scan of eight lockfiles** (every package, as on a first run without `--base`):
+**Noise: a full scan of eight lockfiles** (every package, as on a first run without `--base`). The download and time columns were measured when deplens still stopped reading a tarball at its first `package.json`; see "Reading whole tarballs" below for what reading to the end costs.
 
 | Project (commit) | Packages | Tarballs compared | DL007 / DL008 | Other findings | Downloaded (metadata + tarballs) | Time |
 |---|---:|---:|---:|---|---:|---:|
@@ -217,16 +244,24 @@ Every tarball was read, and across 6,132 of them there was no DL007 or DL008 fin
 | Change | Packages checked | Downloaded (metadata + tarballs) | Time |
 |---|---:|---:|---:|
 | One dev dependency bumped (axios) | 1 | 0.4 + 0.1 MB | 0.2 s |
-| `@types/node` bumped (Nest) | 1 | 11.2 + 0.3 MB | 0.5 s |
-| A linter with 19 platform binaries bumped (Nest) | 20 | 2.1 + 1.5 MB | 1.0 s |
-| A group of dev dependencies bumped (axios) | 38 | 13.2 + 2.9 MB | 1.9 s |
-| An archive library updated (Node-RED) | 70 | 39.7 + 7.8 MB | 2.9 s |
+| `@types/node` bumped (Nest) | 1 | 11.2 + 0.5 MB | 0.5 s |
+| A linter with 19 platform binaries bumped (Nest) | 20 | 1.9 + 123.4 MB | 12.1 s |
+| A group of dev dependencies bumped (axios) | 38 | 14.6 + 26.7 MB | 3.2 s |
+| An archive library updated (Node-RED) | 70 | 42.2 + 11.1 MB | 4.7 s |
 
-Downloads stop once `package.json` has been read, for half of all tarballs within the first 10 KB. Most of the data in a pull request is registry metadata, which holds every version a package has ever published.
+Most of the data in a typical pull request is registry metadata, which holds every version a package has ever published. The exception is a change to packages that ship platform-specific binaries, which are downloaded in full.
 
-**Large tarballs.** Platform-specific native binaries usually put `package.json` after the binary, so they're read to the end: up to 36 MB compressed among the 313 measured. Reading stops at 50 MB per tarball; a tarball whose `package.json` comes later is reported by name in a warning, never passed silently. With an earlier 5 MB limit, 105 of these tarballs (1.7%) went unread; raising it to 50 MB added 40% to the tarball data of the full scans (1,258 to 1,766 MB) and about 3 seconds to the slowest. A pull request pays this only when it changes such a package. A package can also be built to put its `package.json` past the limit on purpose, so a warning about it is worth reading.
+**Reading whole tarballs.** A later `package.json` replaces an earlier one when npm installs a package, so every tarball is read to the end (DL009). Before that change, reading stopped at the first `package.json`, for half of all tarballs within the first 10 KB. Measured again on three of the projects above:
 
-**Detection.** The public 2023 proof-of-concept package raises DL001 and DL007 (`high`) and DL008 (wrong name and version, and a hidden dependency). [`test/attack-shapes.test.ts`](test/attack-shapes.test.ts) covers the attack shapes, including the main one: an approved native addon whose tarball runs a dropper while the registry shows its familiar build script.
+| Project | Tarballs | Tarball data, before → after | Time, before → after | Ambiguous |
+|---|---:|---:|---:|---:|
+| three.js | 251 | 17 → 47 MB | 5 → 10 s | 0 |
+| axios | 679 | 195 → 394 MB | 15 → 43 s | 0 |
+| Node-RED | 806 | 144 → 190 MB | 14 → 27 s | 0 |
+
+The pull request that bumps a linter with 19 platform binaries shows the largest change: 1.5 MB before, 123 MB after, because those packages put `package.json` before a binary of about 6 MB. The download limit is 50 MB per tarball, above the largest measured (36 MB among 313 platform binaries); a larger tarball is reported by name in a warning, never passed silently.
+
+**Detection.** The public 2023 proof-of-concept package raises DL001 and DL007 (`high`) and DL008 (wrong name and version, and a hidden dependency). [`test/attack-shapes.test.ts`](test/attack-shapes.test.ts) covers the attack shapes, including the main one: an approved native addon whose tarball runs a dropper while the registry shows its familiar build script, and the same addon with a decoy `package.json` in front of the one that runs (DL009).
 
 ## Portability
 
