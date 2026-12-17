@@ -10,6 +10,10 @@
  *   `hasInstallScript`, and skips packages without it.
  * - For a tarball with two package.json files, npm installs the last, and
  *   deplens reports the tarball as ambiguous (DL009).
+ * - When an install script runs another script (`npm run setup`), both
+ *   `npm install` and `npm ci` run the tarball's version of it, with its
+ *   `pre` and `post` hooks: the inner npm reads the installed package.json,
+ *   whatever the registry shows (milestone 4a).
  * - For a lockfile entry without an integrity hash, `npm ci` checks the
  *   download against the registry's hash when the entry has no `resolved`
  *   URL, and doesn't check it at all when it has one (DL002).
@@ -40,6 +44,74 @@ import { buildTgz } from "./tar-builder.ts";
 
 const run = promisify(execFile);
 const marker = (file: string) => `node -e "require('fs').writeFileSync('${file}', '')"`;
+
+/** Version 1.0.0 of a package served by localRegistry(): its tarball, and the scripts its metadata shows. */
+interface LocalPackage {
+  readonly tarball: Uint8Array<ArrayBuffer>;
+  readonly scripts: Readonly<Record<string, string>>;
+}
+
+/**
+ * A registry on 127.0.0.1 serving version 1.0.0 of each package: metadata
+ * at `/<name>` (with the tarball's real hash) and the tarball at
+ * `/<name>/-/<name>-1.0.0.tgz`.
+ */
+async function localRegistry(packages: Readonly<Record<string, LocalPackage>>) {
+  let url = "";
+  const tarballUrl = (name: string) => `${url}${name}/-/${name}-1.0.0.tgz`;
+  const server = createServer((request, response) => {
+    const [, name = "", file] = /^\/([^/]+)(\/-\/.+)?$/.exec(request.url ?? "") ?? [];
+    const pkg = packages[name];
+    if (pkg === undefined) {
+      response.writeHead(404).end();
+    } else if (file !== undefined) {
+      response.writeHead(200, { "content-type": "application/octet-stream" }).end(pkg.tarball);
+    } else {
+      const integrity = `sha512-${createHash("sha512").update(pkg.tarball).digest("base64")}`;
+      const metadata = {
+        name,
+        "dist-tags": { latest: "1.0.0" },
+        versions: { "1.0.0": { name, version: "1.0.0", scripts: pkg.scripts, dist: { tarball: tarballUrl(name), integrity } } },
+      };
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(metadata));
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  return { url, tarballUrl, close: () => server.close() };
+}
+
+/** A tarball whose only file is a package.json for version 1.0.0 with these scripts. */
+const tarballWithScripts = (name: string, scripts: Readonly<Record<string, string>>) =>
+  buildTgz([{ name: "package/package.json", content: JSON.stringify({ name, version: "1.0.0", scripts }) }]);
+
+/**
+ * A project folder that depends on (and, for npm 12, approves the scripts
+ * of) version 1.0.0 of each package, and a function that runs npm in it.
+ */
+function localProject(root: string, registry: string, names: readonly string[]) {
+  const project = join(root, "project");
+  mkdirSync(project);
+  writeFileSync(
+    join(project, "package.json"),
+    JSON.stringify({
+      name: "npm-behaviour-check",
+      version: "1.0.0",
+      private: true,
+      dependencies: Object.fromEntries(names.map((name) => [name, "1.0.0"])),
+      allowScripts: Object.fromEntries(names.map((name) => [`${name}@1.0.0`, true])),
+    }),
+  );
+  // Asynchronous, because this process serves the registry and must stay free to answer.
+  const npm = (command: string) =>
+    run("npm", [command, "--registry", registry, "--cache", join(root, "cache"), "--no-audit", "--no-fund"], {
+      cwd: project,
+      timeout: 120_000,
+    });
+  const installed = (name: string, file: string) => join(project, "node_modules", name, file);
+  const reset = () => rmSync(join(project, "node_modules"), { recursive: true, force: true });
+  return { npm, installed, reset };
+}
 
 describe("npm with a package whose registry metadata and tarball disagree", () => {
   let server: Server;
@@ -212,82 +284,35 @@ describe("npm with a tarball that hides a script", () => {
   // script; a second package.json in the tarball runs another.
   // unannounced: the registry shows no script; the tarball declares one.
   const registryScripts = { postinstall: marker("ran-registry-script") };
-  const tarballs: Record<string, Uint8Array<ArrayBuffer>> = {
-    "two-copies": buildTgz([
-      { name: "package/package.json", content: JSON.stringify({ name: "two-copies", version: "1.0.0", scripts: registryScripts }) },
-      {
-        name: "other/package.json",
-        content: JSON.stringify({ name: "two-copies", version: "1.0.0", description: "second", scripts: { postinstall: marker("ran-hidden-script") } }),
-      },
-    ]),
-    unannounced: buildTgz([
-      {
-        name: "package/package.json",
-        content: JSON.stringify({ name: "unannounced", version: "1.0.0", scripts: { postinstall: marker("ran-hidden-script") } }),
-      },
-    ]),
-  };
-  let server: Server;
+  const twoCopies = buildTgz([
+    { name: "package/package.json", content: JSON.stringify({ name: "two-copies", version: "1.0.0", scripts: registryScripts }) },
+    {
+      name: "other/package.json",
+      content: JSON.stringify({ name: "two-copies", version: "1.0.0", description: "second", scripts: { postinstall: marker("ran-hidden-script") } }),
+    },
+  ]);
   let root: string;
-  let project: string;
-  let registry: string;
-  const tarballUrl = (name: string) => `${registry}${name}/-/${name}-1.0.0.tgz`;
+  let registry: Awaited<ReturnType<typeof localRegistry>>;
+  let installed: (name: string, file: string) => string;
 
   before(async () => {
     root = mkdtempSync(join(tmpdir(), "deplens-npm-hidden-"));
-    project = join(root, "project");
-    mkdirSync(project);
-    server = createServer((request, response) => {
-      // "/<name>" for metadata, "/<name>/-/<name>-1.0.0.tgz" for the tarball.
-      const [, name = "", file] = /^\/([^/]+)(\/-\/.+)?$/.exec(request.url ?? "") ?? [];
-      const tarball = tarballs[name];
-      if (tarball === undefined) {
-        response.writeHead(404).end();
-      } else if (file !== undefined) {
-        response.writeHead(200, { "content-type": "application/octet-stream" }).end(tarball);
-      } else {
-        const integrity = `sha512-${createHash("sha512").update(tarball).digest("base64")}`;
-        const scripts = name === "two-copies" ? registryScripts : {};
-        const metadata = {
-          name,
-          "dist-tags": { latest: "1.0.0" },
-          versions: { "1.0.0": { name, version: "1.0.0", scripts, dist: { tarball: tarballUrl(name), integrity } } },
-        };
-        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(metadata));
-      }
+    registry = await localRegistry({
+      "two-copies": { tarball: twoCopies, scripts: registryScripts },
+      unannounced: { tarball: tarballWithScripts("unannounced", { postinstall: marker("ran-hidden-script") }), scripts: {} },
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    registry = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-
-    const dependencies = { "two-copies": "1.0.0", unannounced: "1.0.0" };
-    writeFileSync(
-      join(project, "package.json"),
-      JSON.stringify({
-        name: "npm-hidden-check",
-        version: "1.0.0",
-        private: true,
-        dependencies,
-        allowScripts: { "two-copies@1.0.0": true, "unannounced@1.0.0": true },
-      }),
-    );
+    const project = localProject(root, registry.url, ["two-copies", "unannounced"]);
+    installed = project.installed;
     // npm install writes the lockfile that npm ci then installs from.
-    await npm("install");
-    rmSync(join(project, "node_modules"), { recursive: true, force: true });
-    await npm("ci");
+    await project.npm("install");
+    project.reset();
+    await project.npm("ci");
   });
 
   after(() => {
-    server?.close();
+    registry?.close();
     rmSync(root, { recursive: true, force: true });
   });
-
-  const npm = (command: string) =>
-    run("npm", [command, "--registry", registry, "--cache", join(root, "cache"), "--no-audit", "--no-fund"], {
-      cwd: project,
-      timeout: 120_000,
-    });
-
-  const installed = (name: string, file: string) => join(project, "node_modules", name, file);
 
   it("npm ci installs the last of two package.json files, and runs its script", () => {
     const manifest = JSON.parse(readFileSync(installed("two-copies", "package.json"), "utf8")) as { description?: string };
@@ -296,11 +321,49 @@ describe("npm with a tarball that hides a script", () => {
   });
 
   it("deplens reports that tarball as ambiguous", async () => {
-    const read = await new HttpRegistryClient().tarballManifest(tarballUrl("two-copies"));
-    assert.deepEqual(read, { ambiguous: ["it contains 2 package.json files, and npm installs the last"], bytesRead: tarballs["two-copies"]!.length });
+    const read = await new HttpRegistryClient().tarballManifest(registry.tarballUrl("two-copies"));
+    assert.deepEqual(read, { ambiguous: ["it contains 2 package.json files, and npm installs the last"], bytesRead: twoCopies.length });
   });
 
   it("npm ci doesn't run a script that the registry metadata doesn't announce", () => {
     assert.ok(!existsSync(installed("unannounced", "ran-hidden-script")), "npm ci now runs install scripts the registry doesn't announce");
+  });
+});
+
+describe("npm with an install script that runs another script", () => {
+  // Registry and tarball show the same postinstall, `npm run setup`, but
+  // different `setup` scripts; only the tarball has a `presetup` hook.
+  const registryScripts = { postinstall: "npm run setup", setup: marker("ran-registry-setup") };
+  const tarballScripts = { postinstall: "npm run setup", presetup: marker("ran-tarball-presetup"), setup: marker("ran-tarball-setup") };
+  const markers = ["ran-registry-setup", "ran-tarball-presetup", "ran-tarball-setup"];
+  let root: string;
+  let registry: Awaited<ReturnType<typeof localRegistry>>;
+  let project: ReturnType<typeof localProject>;
+  const ran = () => markers.filter((file) => existsSync(project.installed("indirect", file)));
+
+  before(async () => {
+    root = mkdtempSync(join(tmpdir(), "deplens-npm-indirect-"));
+    registry = await localRegistry({
+      indirect: { tarball: tarballWithScripts("indirect", tarballScripts), scripts: registryScripts },
+    });
+    project = localProject(root, registry.url, ["indirect"]);
+  });
+
+  after(() => {
+    registry?.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  // Unlike an install hook itself, which npm install takes from the registry
+  // metadata, a script the hook runs comes from the installed package.json.
+  it("npm install runs the tarball's script and its pre hook, not the registry's script", async () => {
+    await project.npm("install");
+    assert.deepEqual(ran(), ["ran-tarball-presetup", "ran-tarball-setup"], "npm install changed which scripts an install script runs");
+  });
+
+  it("npm ci runs the tarball's script and its pre hook", async () => {
+    project.reset();
+    await project.npm("ci");
+    assert.deepEqual(ran(), ["ran-tarball-presetup", "ran-tarball-setup"], "npm ci changed which scripts an install script runs");
   });
 });
