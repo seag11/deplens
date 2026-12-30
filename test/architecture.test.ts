@@ -30,10 +30,11 @@ const PURE_FOLDERS = ["rules", "report"];
 
 /**
  * Single modules (under src/) that must be pure too: the tarball readers, the
- * comparison and the approvals reader. They work on bytes and text handed to
- * them; the HTTP client downloads and the CLI reads files.
+ * comparison, the approvals reader and the script-reference finder. They
+ * work on bytes and text handed to them; the HTTP client downloads and the
+ * CLI reads files.
  */
-const PURE_FILES = ["tar.ts", "manifest.ts", "compare.ts", "approvals.ts"];
+const PURE_FILES = ["tar.ts", "manifest.ts", "compare.ts", "approvals.ts", "script-references.ts"];
 
 /** deplens's own modules that do I/O by design. Pure code must never reach them. */
 const IO_MODULES = ["registry.ts", "git.ts", "cli.ts", "bin.ts", "analyze.ts"];
